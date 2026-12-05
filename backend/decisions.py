@@ -82,15 +82,27 @@ def prepare_history(sources: tuple[HistorySource, ...]) -> HistoryInput:
     return HistoryInput(sources, tuple(visible), partial)
 
 
-def exact_evidence(draft: EventDraft, inputs: HistoryInput) -> tuple[HistorySource, str]:
-    if draft.source > len(inputs.sources) or not 0 <= draft.line_to - draft.line_from <= 3:
+def evidence_at(inputs: HistoryInput, number: int, start: int, end: int) -> tuple[HistorySource, DecisionEvidence]:
+    if not 1 <= number <= len(inputs.sources) or not 0 <= end - start <= 3:
         raise ValueError("Укажите существующий источник и диапазон из 1–4 строк.")
-    source = inputs.sources[draft.source - 1]
-    visible = inputs.visible_lines[draft.source - 1]
-    lines = range(draft.line_from, draft.line_to + 1)
+    source = inputs.sources[number - 1]
+    visible = inputs.visible_lines[number - 1]
+    lines = range(start, end + 1)
     if any(number not in visible for number in lines):
         raise ValueError("Используйте только видимый диапазон исходного текста.")
     quote = "\n".join(visible[number] for number in lines)
+    if not quote.strip():
+        raise ValueError("Цитата должна содержать исходный текст.")
+    evidence = DecisionEvidence(
+        document_id=source.document_id, document_name=source.name, line_from=start, line_to=end,
+        quote=quote,
+    )
+    return source, evidence
+
+
+def exact_evidence(draft: EventDraft, inputs: HistoryInput) -> tuple[HistorySource, DecisionEvidence]:
+    source, evidence = evidence_at(inputs, draft.source, draft.line_from, draft.line_to)
+    quote = evidence.quote
     statement = draft.statement.strip()
     if len(statement) < 4 or statement not in quote:
         raise ValueError("Формулировка должна дословно входить в указанный диапазон.")
@@ -98,7 +110,7 @@ def exact_evidence(draft: EventDraft, inputs: HistoryInput) -> tuple[HistorySour
         approval = (draft.approval or "").strip()
         if not approval or approval not in quote or not _APPROVAL.search(approval) or _UNCERTAIN.search(quote):
             raise ValueError("Подтверждённое решение требует явного согласования в цитате без предложения или оговорки.")
-    return source, quote
+    return source, evidence
 
 
 def build_history(draft: HistoryDraft, inputs: HistoryInput) -> DecisionHistory:
@@ -108,21 +120,18 @@ def build_history(draft: HistoryDraft, inputs: HistoryInput) -> DecisionHistory:
         seen = set()
         ordered = sorted(item.events, key=lambda event: (event.source, event.line_from))
         for event in ordered:
-            source, quote = exact_evidence(event, inputs)
+            source, evidence = exact_evidence(event, inputs)
             identity = (source.document_id, event.status, event.statement.strip())
             if identity in seen:
                 continue
             seen.add(identity)
             people = []
             for person in map(str.strip, event.people):
-                if 1 < len(person) <= 80 and person not in people and re.search(rf"(?<!\w){re.escape(person)}(?!\w)", quote, re.I):
+                if 1 < len(person) <= 80 and person not in people and re.search(rf"(?<!\w){re.escape(person)}(?!\w)", evidence.quote, re.I):
                     people.append(person)
             events.append(DecisionEvent(
                 statement=event.statement.strip(), status=event.status, date=source.day, people=people,
-                evidence=DecisionEvidence(
-                    document_id=source.document_id, document_name=source.name,
-                    line_from=event.line_from, line_to=event.line_to, quote=quote,
-                ),
+                evidence=evidence,
             ))
         current = next((event for event in reversed(events) if event.status == "confirmed"), None)
         topics.append(DecisionTopic(title=item.title.strip(), current=current, events=events))
@@ -178,12 +187,16 @@ def build_decision_agent() -> Agent[HistoryInput, HistoryDraft]:
     return agent
 
 
-async def analyze_history(agent: Agent[HistoryInput, HistoryDraft], sources: tuple[HistorySource, ...]) -> DecisionHistory:
-    inputs = prepare_history(sources)
+def serialize_history_inputs(inputs: HistoryInput) -> str:
     numbered = [
         {"source": index, "name": source.name, "kind": source.kind, "date": source.day,
          "lines": [{"line": number, "text": line} for number, line in sorted(lines.items())]}
-        for index, (source, lines) in enumerate(zip(sources, inputs.visible_lines, strict=True), start=1)
+        for index, (source, lines) in enumerate(zip(inputs.sources, inputs.visible_lines, strict=True), start=1)
     ]
-    result = await agent.run(json.dumps(numbered, ensure_ascii=False, default=str), deps=inputs)
+    return json.dumps(numbered, ensure_ascii=False, default=str)
+
+
+async def analyze_history(agent: Agent[HistoryInput, HistoryDraft], sources: tuple[HistorySource, ...]) -> DecisionHistory:
+    inputs = prepare_history(sources)
+    result = await agent.run(serialize_history_inputs(inputs), deps=inputs)
     return build_history(result.output, inputs)

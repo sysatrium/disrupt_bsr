@@ -1,17 +1,16 @@
 import { AlertTriangle, ArrowUpRight, CheckCircle2, History, LoaderCircle } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { getDecisionHistory } from './api';
-import type { DecisionEvent, DecisionHistoryView } from './api';
+import type { DecisionEvent, DecisionHistoryView, Evidence } from './api';
 
 const LABELS: Record<DecisionEvent['status'], string> = {
   confirmed: 'Согласовано', proposed: 'Предложение', disputed: 'Расхождение',
 };
 const dateFormat = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
 
-function EvidenceLink({ projectId, event, onSource }: {
-  projectId: string; event: DecisionEvent; onSource: (id: string, fragment: string) => void;
+export function EvidenceLink({ projectId, evidence: source, onSource }: {
+  projectId: string; evidence: Evidence; onSource: (id: string, fragment: string) => void;
 }) {
-  const source = event.evidence;
   const fragment = `#L${source.line_from}-L${source.line_to}`;
   return <a className="text-button decision-source" href={`/projects/${projectId}/sources/${source.document_id}${fragment}`} onClick={(click) => {
     if (click.metaKey || click.ctrlKey || click.shiftKey || click.altKey) return;
@@ -37,7 +36,7 @@ function DecisionCard({ projectId, event, current = false, onSource }: {
     <p className="decision-statement">{event.statement}</p>
     {event.people.length > 0 && <p className="decision-people">{event.people.join(', ')}</p>}
     <blockquote>{event.evidence.quote}</blockquote>
-    <EvidenceLink projectId={projectId} event={event} onSource={onSource} />
+    <EvidenceLink projectId={projectId} evidence={event.evidence} onSource={onSource} />
   </article>;
 }
 

@@ -14,8 +14,12 @@ from starlette.concurrency import run_in_threadpool
 from demo.load_package import DemoPackage, load_demo_package
 
 from . import config
-from .db import AnalysisJob, Document, GuestSession, Project, SessionFactory
-from .history import HISTORY_KINDS, history_view, queue_history, source_date
+from .db import AnalysisJob, Document, GuestSession, MinutesReview, Project, SessionFactory
+from .documents import SourceError, extract_text, source_extension, upload_limit
+from .history import HISTORY_KINDS, REPEAT_KINDS, history_view, queue_history, snapshot_ids, snapshot_jobs, source_date
+from .minutes import MinutesCreate, MinutesSummary, MinutesView, MinutesVote
+from .repeats import RepeatView
+from .reviews import apply_change, draft_input, find_review, review_jobs, review_summary, review_view
 from .schemas import DecisionHistoryView, DocumentDetail, DocumentView, ProjectCreate, ProjectView, SourceKind
 
 app = FastAPI(title="Meeting Intelligence")
@@ -172,6 +176,88 @@ def read_history(project_id: UUID, db: Database, guest: Guest):
     return history_view(db, owned_project(db, guest, project_id))
 
 
+@app.get("/api/projects/{project_id}/repeats", response_model=RepeatView)
+def read_repeats(project_id: UUID, db: Database, guest: Guest):
+    project = owned_project(db, guest, project_id)
+    jobs = snapshot_jobs(project, "repeats")
+    current = db.scalar(jobs.limit(1))
+    if current is None:
+        return RepeatView(status="idle")
+    published = current if current.status == "complete" else db.scalar(jobs.where(AnalysisJob.status == "complete").limit(1))
+    return RepeatView(
+        run_id=current.id, status=current.status, result=published.result if published else None,
+        outdated=bool(published and published.snapshot != snapshot_ids(db, project.id, REPEAT_KINDS)),
+    )
+
+
+@app.post("/api/projects/{project_id}/repeats", response_model=RepeatView, status_code=202)
+def start_repeats(project_id: UUID, db: Database, guest: Guest):
+    project = owned_project(db, guest, project_id)
+    db.execute(select(func.pg_advisory_xact_lock(3701692)))
+    snapshot = snapshot_ids(db, project.id, REPEAT_KINDS)
+    if len(snapshot) < 2:
+        raise HTTPException(422, "Добавьте хотя бы два протокола, расшифровки или заметки.")
+    latest = db.scalar(snapshot_jobs(project, "repeats").limit(1))
+    if latest and latest.snapshot == snapshot and latest.status != "failed":
+        return read_repeats(project_id, db, guest)
+    check_analysis_quota(db, guest.id, 1)
+    job = AnalysisJob(
+        project_id=project.id, step="repeats", history_version=latest.history_version + 1 if latest else 1,
+        snapshot=snapshot,
+    )
+    db.add(job)
+    db.commit()
+    return read_repeats(project_id, db, guest)
+
+
+@app.get("/api/projects/{project_id}/minutes", response_model=list[MinutesSummary])
+def list_minutes(project_id: UUID, db: Database, guest: Guest):
+    owned_project(db, guest, project_id)
+    return [review_summary(review) for review in db.scalars(select(MinutesReview).where(
+        MinutesReview.project_id == project_id,
+    ).order_by(MinutesReview.created_at.desc(), MinutesReview.id))]
+
+
+@app.post("/api/projects/{project_id}/minutes", response_model=MinutesView, status_code=202)
+def start_minutes(project_id: UUID, body: MinutesCreate, db: Database, guest: Guest):
+    project = owned_project(db, guest, project_id)
+    transcript = draft_input(db, project.id, body.transcript_id, "transcript")
+    draft = draft_input(db, project.id, body.draft_document_id, "minutes_draft") if body.draft_document_id else None
+    if draft and draft.meeting_date and transcript.meeting_date and draft.meeting_date != transcript.meeting_date:
+        raise HTTPException(422, "У расшифровки и черновика указаны разные даты встречи.")
+    db.execute(select(func.pg_advisory_xact_lock(3701692)))
+    previous = db.scalar(select(MinutesReview).where(
+        MinutesReview.project_id == project.id, MinutesReview.transcript_id == transcript.id,
+        MinutesReview.draft_document_id == body.draft_document_id,
+    ).order_by(MinutesReview.created_at.desc()).limit(1))
+    if previous and all(job.status != "failed" for job in review_jobs(db, previous.id).values()):
+        return review_view(db, previous)
+    check_analysis_quota(db, guest.id, 1 if draft else 2)
+    review = MinutesReview(
+        project_id=project.id, transcript_id=transcript.id, draft_document_id=body.draft_document_id,
+        version=1 if draft else 0, draft=draft.content.split("\n") if draft else None,
+    )
+    db.add(review)
+    db.flush()
+    if draft is None:
+        db.add(AnalysisJob(project_id=project.id, review_id=review.id, step="minutes_generate"))
+    db.add(AnalysisJob(project_id=project.id, review_id=review.id, step="minutes_check"))
+    db.commit()
+    return review_view(db, review)
+
+
+@app.get("/api/projects/{project_id}/minutes/{review_id}", response_model=MinutesView)
+def get_minutes(project_id: UUID, review_id: UUID, db: Database, guest: Guest):
+    owned_project(db, guest, project_id)
+    return review_view(db, find_review(db, project_id, review_id))
+
+
+@app.post("/api/projects/{project_id}/minutes/{review_id}/changes/{index}", response_model=MinutesView)
+def vote_minutes(project_id: UUID, review_id: UUID, index: int, body: MinutesVote, db: Database, guest: Guest):
+    owned_project(db, guest, project_id)
+    return apply_change(db, find_review(db, project_id, review_id, lock=True), index, body)
+
+
 @app.post("/api/projects/{project_id}/demo-materials/{kind}", response_model=DocumentView, status_code=202)
 def add_demo_material(project_id: UUID, kind: Literal["transcript", "minutes_draft"], db: Database, guest: Guest):
     project = owned_project(db, guest, project_id)
@@ -197,6 +283,10 @@ def list_documents(project_id: UUID, db: Database, guest: Guest):
 
 
 def check_analysis_quota(db: Session, owner: UUID, added: int) -> None:
+    global_limit = config.HOURLY_ANALYSES
+    session_limit = config.HOURLY_ANALYSES_PER_SESSION
+    if not (global_limit or session_limit):
+        return
     recent = select(func.count()).select_from(AnalysisJob).where(
         AnalysisJob.created_at > datetime.now(UTC) - timedelta(hours=1),
     )
@@ -205,7 +295,9 @@ def check_analysis_quota(db: Session, owner: UUID, added: int) -> None:
     ).where(
         Project.owner_id == owner,
     )
-    if db.scalar(recent) + added > config.HOURLY_ANALYSES or db.scalar(owner_recent) + added > config.HOURLY_ANALYSES_PER_SESSION:
+    global_full = global_limit and db.scalar(recent) + added > global_limit
+    session_full = session_limit and db.scalar(owner_recent) + added > session_limit
+    if global_full or session_full:
         raise HTTPException(429, "Достигнут часовой лимит анализа. Попробуйте позже.")
 
 
@@ -249,28 +341,30 @@ def store_upload(
 @app.post("/api/projects/{project_id}/documents", response_model=DocumentView, status_code=202)
 async def upload(
     project_id: UUID, request: Request, db: Database, guest: Guest,
-    name: Annotated[str, Query(min_length=5, max_length=180)],
+    name: Annotated[str, Query(min_length=4, max_length=180)],
     upload_key: Annotated[UUID, Header(alias="Idempotency-Key")],
-    kind: SourceKind = "note",
+    kind: SourceKind | None = None,
     meeting_date: date | None = None,
 ):
     project = await run_in_threadpool(owned_project, db, guest, project_id)
-    if not name.lower().endswith(".txt") or not name.isprintable() or "/" in name or "\\" in name:
-        raise HTTPException(415, "Выберите файл .txt с обычным именем.")
+    try:
+        extension = source_extension(name)
+    except SourceError as error:
+        raise HTTPException(error.status, str(error)) from error
+    limit, label = upload_limit(extension)
     body = bytearray()
     async for chunk in request.stream():
-        if len(body) + len(chunk) > config.MAX_UPLOAD_BYTES:
-            raise HTTPException(413, "Файл должен быть не больше 32 КБ.")
+        if len(body) + len(chunk) > limit:
+            raise HTTPException(413, f"Файл {extension} должен быть не больше {label}.")
         body.extend(chunk)
     try:
-        content = body.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
-    except UnicodeDecodeError as error:
-        raise HTTPException(415, "Сохраните файл в кодировке UTF-8.") from error
-    if not content.strip() or "\0" in content:
-        raise HTTPException(422, "В файле должен быть текст.")
-    if len(content.split("\n")) > config.MAX_LINES:
-        raise HTTPException(413, "В источнике должно быть не больше 400 строк.")
-    return await run_in_threadpool(store_upload, db, project, upload_key, name, content, kind, meeting_date or source_date(content))
+        content = await run_in_threadpool(extract_text, bytes(body), extension)
+    except SourceError as error:
+        raise HTTPException(error.status, str(error)) from error
+    source_kind = kind or ("note" if extension == ".txt" else "document")
+    return await run_in_threadpool(
+        store_upload, db, project, upload_key, name, content, source_kind, meeting_date or source_date(content),
+    )
 
 
 @app.get("/api/projects/{project_id}/documents/{document_id}", response_model=DocumentDetail)

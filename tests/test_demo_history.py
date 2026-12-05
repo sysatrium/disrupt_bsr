@@ -5,6 +5,7 @@ from fastapi.testclient import TestClient
 import pytest
 from sqlalchemy import select
 
+from backend import config
 from backend.api import app
 from backend.db import AnalysisJob, SessionFactory
 from backend.decisions import HistoryDraft, HistorySource, build_history, prepare_history
@@ -105,3 +106,22 @@ def test_only_confirmed_evidence_can_change_the_current_decision():
     draft["topics"][0]["events"][0].update(status="proposed", statement="Сфабрикованная строка")
     with pytest.raises(ValueError, match="дословно"):
         build_history(HistoryDraft.model_validate(draft), inputs)
+
+
+def test_analysis_caps_can_be_disabled_independently(monkeypatch):
+    with TestClient(app) as guest:
+        guest.get("/api/projects")
+
+        def start_demo():
+            return guest.post("/api/projects/demo", headers={"Idempotency-Key": str(uuid4())})
+
+        monkeypatch.setattr(config, "HOURLY_ANALYSES", 1)
+        monkeypatch.setattr(config, "HOURLY_ANALYSES_PER_SESSION", 0)
+        assert start_demo().status_code == 429
+
+        monkeypatch.setattr(config, "HOURLY_ANALYSES", 0)
+        monkeypatch.setattr(config, "HOURLY_ANALYSES_PER_SESSION", 16)
+        assert [start_demo().status_code for _ in range(3)] == [201, 201, 429]
+
+        monkeypatch.setattr(config, "HOURLY_ANALYSES_PER_SESSION", 0)
+        assert start_demo().status_code == 201

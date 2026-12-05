@@ -9,12 +9,15 @@ from pydantic_ai.exceptions import ModelHTTPError
 from sqlalchemy import and_, delete, or_, select, update
 
 from . import config
-from .analysis import analyze, build_agent
-from .db import AnalysisJob, Document, GuestSession, SessionFactory
+from .analysis import analyze, build_agent, recover_analysis
+from .db import AnalysisJob, Document, GuestSession, MinutesReview, SessionFactory
 from .decisions import HistorySource, analyze_history, build_decision_agent
+from .minutes import MinutesChecked, MinutesGenerated, build_minutes_agents, check_minutes, generate_minutes
+from .repeats import RepeatResult, analyze_repeats, build_repeat_agent
 from .schemas import AnalysisResult, DecisionHistory
 
 log = logging.getLogger("worker")
+JobResult = AnalysisResult | DecisionHistory | RepeatResult | MinutesGenerated | MinutesChecked
 
 
 @dataclass(frozen=True)
@@ -23,6 +26,10 @@ class ClaimedJob:
     attempt: int
     content: str | None
     sources: tuple[HistorySource, ...] = ()
+    step: str = "source"
+    review_id: UUID | None = None
+    draft: list[str] | None = None
+    failure: str | None = None
 
 
 def claim() -> ClaimedJob | None:
@@ -32,8 +39,12 @@ def claim() -> ClaimedJob | None:
             AnalysisJob.status == "running", AnalysisJob.lease_until < now,
             AnalysisJob.attempts >= config.MAX_ATTEMPTS,
         ).values(status="failed", failure="interrupted", finished_at=now, lease_until=None))
-        row = db.execute(select(AnalysisJob, Document.content).outerjoin(Document, Document.id == AnalysisJob.document_id).where(
+        row = db.execute(select(AnalysisJob, Document.content, MinutesReview)
+            .outerjoin(Document, Document.id == AnalysisJob.document_id)
+            .outerjoin(MinutesReview, and_(MinutesReview.id == AnalysisJob.review_id,
+                                          MinutesReview.project_id == AnalysisJob.project_id)).where(
             AnalysisJob.attempts < config.MAX_ATTEMPTS,
+            or_(AnalysisJob.step != "minutes_check", MinutesReview.draft.is_not(None)),
             or_(
                 and_(AnalysisJob.status == "queued", AnalysisJob.available_at <= now),
                 and_(AnalysisJob.status == "running", AnalysisJob.lease_until < now),
@@ -41,24 +52,27 @@ def claim() -> ClaimedJob | None:
         ).order_by(AnalysisJob.available_at).limit(1).with_for_update(of=AnalysisJob, skip_locked=True)).first()
         if not row:
             return None
-        job, content = row
+        job, content, review = row
         job.status = "running"
         job.attempts += 1
         job.lease_until = now + timedelta(seconds=140)
         job.started_at = job.started_at or now
         sources = ()
         if job.project_id is not None:
-            ids = [UUID(item) for item in job.snapshot or []]
+            ids = [review.transcript_id] if review else [UUID(item) for item in job.snapshot or []]
             rows = db.scalars(select(Document).where(Document.project_id == job.project_id, Document.id.in_(ids)))
             by_id = {document.id: document for document in rows}
             sources = tuple(
                 HistorySource(document.id, document.name, document.kind, document.meeting_date, document.content)
                 for item in ids if (document := by_id.get(item)) is not None
             )
-        return ClaimedJob(job.id, job.attempts, content, sources)
+        return ClaimedJob(
+            job.id, job.attempts, content, sources, job.step, job.review_id,
+            review.draft if review else None, job.failure,
+        )
 
 
-def publish(claimed: ClaimedJob, result: AnalysisResult | DecisionHistory | None = None, failure: str | None = None, retry=False):
+def publish(claimed: ClaimedJob, result: JobResult | None = None, failure: str | None = None, retry=False):
     now = datetime.now(UTC)
     if retry and claimed.attempt < config.MAX_ATTEMPTS:
         values = {"status": "queued", "available_at": now + timedelta(seconds=8 * claimed.attempt)}
@@ -71,6 +85,10 @@ def publish(claimed: ClaimedJob, result: AnalysisResult | DecisionHistory | None
             **values, lease_until=None, failure=failure, model=config.MODEL,
             result=result.model_dump(mode="json") if result else None,
         ))
+        if updated.rowcount and isinstance(result, MinutesGenerated):
+            db.execute(update(MinutesReview).where(MinutesReview.id == claimed.review_id).values(
+                draft=[line.text for line in result.lines], version=1,
+            ))
     log.info("run=%s attempt=%d status=%s saved=%s error=%s", claimed.id, claimed.attempt,
              values["status"], bool(updated.rowcount), failure or "none")
 
@@ -78,6 +96,8 @@ def publish(claimed: ClaimedJob, result: AnalysisResult | DecisionHistory | None
 async def run_worker():
     agent = build_agent()
     decision_agent = build_decision_agent()
+    repeat_agent = build_repeat_agent()
+    generator, checker = build_minutes_agents()
     next_cleanup = 0.0
     while True:
         loop_time = asyncio.get_running_loop().time()
@@ -91,18 +111,29 @@ async def run_worker():
             continue
         try:
             async with asyncio.timeout(100):
-                if claimed.content is None:
+                if claimed.step == "source" and claimed.content is not None:
+                    extract = recover_analysis if claimed.failure == "invalid_output" else analyze
+                    result = await extract(agent, claimed.content)
+                elif claimed.step == "history":
                     result = await analyze_history(decision_agent, claimed.sources)
+                elif claimed.step == "repeats":
+                    result = await analyze_repeats(repeat_agent, claimed.sources)
+                elif claimed.step == "minutes_generate" and len(claimed.sources) == 1:
+                    result = await generate_minutes(generator, claimed.sources[0])
+                elif claimed.step == "minutes_check" and len(claimed.sources) == 1 and claimed.draft is not None:
+                    result = await check_minutes(checker, claimed.sources[0], claimed.draft)
                 else:
-                    result = await analyze(agent, claimed.content)
+                    publish(claimed, failure="invalid_input")
+                    continue
         except ModelHTTPError as error:
             transient = error.status_code == 429 or error.status_code >= 500
             code = "rate_limit" if error.status_code == 429 else "provider"
             publish(claimed, failure=code, retry=transient)
         except (TimeoutError, ConnectionError):
             publish(claimed, failure="timeout", retry=True)
-        except UnexpectedModelBehavior:
-            publish(claimed, failure="invalid_output")
+        except UnexpectedModelBehavior as error:
+            log.info("run=%s step=%s output_error=%s", claimed.id, claimed.step, type(error.__cause__).__name__)
+            publish(claimed, failure="invalid_output", retry=claimed.step == "source")
         except Exception as error:
             log.warning("run=%s error_type=%s", claimed.id, type(error).__name__)
             publish(claimed, failure="provider", retry=True)

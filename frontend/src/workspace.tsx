@@ -1,10 +1,11 @@
 import * as Dialog from '@radix-ui/react-dialog';
-import { ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUpRight, AudioLines, Check, ChevronRight, CircleAlert, ClipboardList, FileText, Folder, FolderOpen, History, Layers3, LoaderCircle, Plus, ScanText, Sparkles, Upload, X } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUpRight, AudioLines, Check, ChevronRight, CircleAlert, ClipboardCheck, ClipboardList, FileText, Folder, FolderOpen, History, Layers3, ListRestart, LoaderCircle, Plus, ScanText, Sparkles, Upload, X } from 'lucide-react';
+import { useEffect, useId, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { addDemoMaterial, createProject, getProjects, getSource, getSources, startDemo, uploadSource } from './api';
 import type { Finding, Project, Source, SourceDetail, SourceKind, Status } from './api';
 import { Decisions } from './decisions';
+import { Minutes, Repeats } from './meeting-review';
 
 const STATUS_TEXT: Record<Status, string> = {
   queued: 'В очереди', running: 'Анализируется', complete: 'Готово', failed: 'Ошибка',
@@ -13,9 +14,25 @@ const KIND_TEXT: Record<Finding['kind'], string> = {
   action: 'Поручение', decision: 'Решение', question: 'Открытый вопрос', fact: 'Факт',
 };
 const SOURCE_KINDS: Record<SourceKind, string> = {
-  note: 'Заметка', minutes: 'Протокол', transcript: 'Расшифровка', decision: 'Решение',
+  note: 'Заметка', document: 'Документ', minutes: 'Протокол', transcript: 'Расшифровка', decision: 'Решение',
   correspondence: 'Переписка', task_register: 'Реестр задач', minutes_draft: 'Черновик протокола',
 };
+const UPLOAD_FORMATS: Record<string, { bytes: number; label: string }> = {
+  '.txt': { bytes: 32 * 1024, label: '32 КБ' },
+  '.md': { bytes: 128 * 1024, label: '128 КБ' },
+  '.csv': { bytes: 128 * 1024, label: '128 КБ' },
+  '.docx': { bytes: 5 * 1024 * 1024, label: '5 МБ' },
+  '.pptx': { bytes: 5 * 1024 * 1024, label: '5 МБ' },
+  '.xls': { bytes: 5 * 1024 * 1024, label: '5 МБ' },
+};
+
+function sourceExtension(name: string) {
+  return /\.[^.]+$/.exec(name.toLowerCase())?.[0] ?? '';
+}
+
+function defaultSourceKind(name: string): SourceKind {
+  return sourceExtension(name) === '.txt' ? 'note' : 'document';
+}
 const DEMO_TEXT = `Рабочая встреча по запуску пилота
 Дата: 19 ноября 2026 года
 
@@ -32,15 +49,27 @@ function dateLabel(date: string) {
   return (date.length === 10 ? meetingDateFormat : dateFormat).format(new Date(date));
 }
 
+const WORKSPACE_TABS = [
+  { section: 'sources', label: 'Источники', icon: FileText },
+  { section: 'decisions', label: 'Решения', icon: History },
+  { section: 'repeats', label: 'Повторы', icon: ListRestart },
+  { section: 'minutes', label: 'Протокол', icon: ClipboardCheck },
+] as const;
+type WorkspaceSection = (typeof WORKSPACE_TABS)[number]['section'];
+
 function route() {
-  const [, resource, project, section, source] = window.location.pathname.split('/');
-  return { project: resource === 'projects' ? project : undefined, source: section === 'sources' ? source : undefined, decisions: section === 'decisions' };
+  const [, resource, project, section, item] = window.location.pathname.split('/');
+  const activeSection = WORKSPACE_TABS.find((tab) => tab.section === section)?.section ?? 'sources';
+  return {
+    project: resource === 'projects' ? project : undefined, section: activeSection,
+    source: activeSection === 'sources' ? item : undefined, review: activeSection === 'minutes' ? item : undefined,
+  };
 }
 
-function routeTo(project?: string, source?: string, decisions = false, fragment = '') {
+function routeTo(project?: string, section: WorkspaceSection = 'sources', item?: string, fragment = '') {
   if (!project) return '/';
-  if (decisions) return `/projects/${project}/decisions`;
-  return `/projects/${project}${source ? `/sources/${source}${fragment}` : ''}`;
+  if (section === 'sources' && !item) return `/projects/${project}`;
+  return `/projects/${project}/${section}${item ? `/${item}${fragment}` : ''}`;
 }
 
 function formatError(error: unknown) {
@@ -118,8 +147,8 @@ export function App() {
     return () => controller.abort();
   }, [retry]);
 
-  function navigate(projectId?: string, sourceId?: string, decisions = false, fragment = '') {
-    const target = routeTo(projectId, sourceId, decisions, fragment);
+  function navigate(projectId?: string, section?: WorkspaceSection, item?: string, fragment = '') {
+    const target = routeTo(projectId, section, item, fragment);
     if (window.location.pathname + window.location.hash !== target) window.history.pushState(null, '', target);
     setPage(route());
   }
@@ -174,8 +203,9 @@ export function App() {
           <h2>Начните с первого проекта</h2><p>У каждого проекта будут свои документы и результаты анализа.</p><button className="button primary" onClick={() => setCreating(true)}>Создать проект<ArrowRight size={17} /></button>
         </div> : <div className="projects-grid">{projects.map((item) => <button className="project-card" key={item.id} onClick={() => navigate(item.id)}><span className="tile-icon"><FolderOpen size={22} /></span><span className="project-card-label"><strong>{item.title}</strong><small>{item.demo_package ? `Демо · ${dateLabel(item.created_at)}` : `Создан ${dateLabel(item.created_at)}`}</small></span><ArrowUpRight size={18} className="project-arrow" /></button>)}</div>}
       </div>}
-      {project && <Workspace key={project.id} project={project} sourceId={page.source} decisions={page.decisions}
-        openSource={(source, fragment) => navigate(project.id, source, false, fragment)} openDecisions={() => navigate(project.id, undefined, true)} />}
+      {project && <Workspace key={project.id} project={project} sourceId={page.source} section={page.section} reviewId={page.review}
+        openSource={(source, fragment) => navigate(project.id, 'sources', source, fragment)}
+        openSection={(section, item) => navigate(project.id, section, item)} />}
     </main>
     <Modal open={creating} onOpen={setCreating} title="Новый проект" description="Документы и результаты будут храниться в этом проекте.">
       {creating && <ProjectForm onCreated={(created) => { setProjects((current) => [created, ...(current ?? [])]); setCreating(false); navigate(created.id); }} />}
@@ -185,6 +215,7 @@ export function App() {
 
 function UploadForm({ projectId, onUploaded }: { projectId: string; onUploaded: (source: Source) => void }) {
   const input = useRef<HTMLInputElement>(null);
+  const fieldId = useId();
   const [selection, setSelection] = useState<{ file: File; key: string } | null>(null);
   const [error, setError] = useState('');
   const [dragging, setDragging] = useState(false);
@@ -195,11 +226,19 @@ function UploadForm({ projectId, onUploaded }: { projectId: string; onUploaded: 
   function selectFile(file?: File) {
     if (!file || sending) return;
     setError('');
-    if (!file.name.toLowerCase().endsWith('.txt') || file.size > 32768 || !file.size) {
+    const extension = sourceExtension(file.name);
+    const format = UPLOAD_FORMATS[extension];
+    if (!format || !file.size) {
       setSelection(null);
-      setError('Выберите непустой файл .txt размером до 32 КБ.');
+      setError('Выберите непустой файл .txt, .md, .csv, .docx, .pptx или .xls.');
       return;
     }
+    if (file.size > format.bytes) {
+      setSelection(null);
+      setError(`Файл ${extension} должен быть не больше ${format.label}.`);
+      return;
+    }
+    if (!selection || kind === defaultSourceKind(selection.file.name)) setKind(defaultSourceKind(file.name));
     setSelection({ file, key: crypto.randomUUID() });
   }
 
@@ -214,19 +253,25 @@ function UploadForm({ projectId, onUploaded }: { projectId: string; onUploaded: 
   }
 
   return <form className="upload-form" onSubmit={submit}>
-    <input ref={input} type="file" accept=".txt,text/plain" className="sr-only" tabIndex={-1} aria-label="Файл источника" onChange={(event) => { selectFile(event.target.files?.[0]); event.target.value = ''; }} />
+    <input ref={input} type="file" accept={Object.keys(UPLOAD_FORMATS).join(',')} className="sr-only" tabIndex={-1} aria-label="Файл источника" onChange={(event) => { selectFile(event.target.files?.[0]); event.target.value = ''; }} />
     <div className={`drop-zone ${dragging ? 'dragging' : ''} ${selection ? 'chosen' : ''}`}
       onDragOver={(event) => { event.preventDefault(); if (!sending) setDragging(true); }}
       onDragLeave={() => setDragging(false)} onDrop={(event) => { event.preventDefault(); setDragging(false); if (event.dataTransfer.files.length > 1) { setError('Загружайте по одному файлу.'); return; } selectFile(event.dataTransfer.files[0]); }}>
       <div className="upload-icon">{selection ? <FileText size={24} /> : <Upload size={24} />}</div>
-      {selection ? <><strong className="selected-file" title={selection.file.name}>{selection.file.name}</strong><button type="button" className="text-button" onClick={() => input.current?.click()} disabled={sending}>Заменить файл</button></> : <><strong>Перетащите текстовый файл сюда</strong><button type="button" className="button secondary" onClick={() => input.current?.click()}>Выбрать файл</button><small>.txt · UTF-8 · до 32 КБ</small></>}
+      {selection ? <><strong className="selected-file" title={selection.file.name}>{selection.file.name}</strong><button type="button" className="text-button" onClick={() => input.current?.click()} disabled={sending}>Заменить файл</button></> : <><strong>Перетащите файл сюда</strong><button type="button" className="button secondary" onClick={() => input.current?.click()}>Выбрать файл</button><small>TXT, MD, CSV, DOCX, PPTX, XLS</small></>}
     </div>
-    {selection && <details className="upload-metadata">
-      <summary>Тип и дата источника</summary>
-      <div><label>Тип<select value={kind} onChange={(event) => { setKind(event.target.value as SourceKind); setSelection({ ...selection, key: crypto.randomUUID() }); }} disabled={sending}>
-        {(Object.keys(SOURCE_KINDS) as SourceKind[]).filter((value) => value !== 'task_register').map((value) => <option key={value} value={value}>{SOURCE_KINDS[value]}</option>)}
-      </select></label><label>Дата встречи<input type="date" value={meetingDate} onChange={(event) => { setMeetingDate(event.target.value); setSelection({ ...selection, key: crypto.randomUUID() }); }} disabled={sending} /></label></div>
-    </details>}
+    {selection && <div className="upload-metadata">
+      <div>
+        <label htmlFor={`${fieldId}-kind`}>Тип источника</label>
+        <select id={`${fieldId}-kind`} value={kind} onChange={(event) => { setKind(event.target.value as SourceKind); setSelection({ ...selection, key: crypto.randomUUID() }); }} disabled={sending}>
+          {(Object.keys(SOURCE_KINDS) as SourceKind[]).filter((value) => value !== 'task_register').map((value) => <option key={value} value={value}>{SOURCE_KINDS[value]}</option>)}
+        </select>
+      </div>
+      <div>
+        <label htmlFor={`${fieldId}-date`}>Дата встречи</label>
+        <input id={`${fieldId}-date`} type="date" value={meetingDate} onChange={(event) => { setMeetingDate(event.target.value); setSelection({ ...selection, key: crypto.randomUUID() }); }} disabled={sending} />
+      </div>
+    </div>}
     {error && <Alert>{error}</Alert>}
     <div className="upload-controls">
       <button type="button" className="text-button" disabled={sending} onClick={() => selectFile(new File([DEMO_TEXT], 'Встреча по запуску пилота.txt', { type: 'text/plain' }))}><ArrowDownToLine size={16} />Взять учебный файл</button>
@@ -236,8 +281,9 @@ function UploadForm({ projectId, onUploaded }: { projectId: string; onUploaded: 
   </form>;
 }
 
-function Workspace({ project, sourceId, decisions, openSource, openDecisions }: {
-  project: Project; sourceId?: string; decisions: boolean; openSource: (id?: string, fragment?: string) => void; openDecisions: () => void;
+function Workspace({ project, sourceId, section, reviewId, openSource, openSection }: {
+  project: Project; sourceId?: string; section: WorkspaceSection; reviewId?: string;
+  openSource: (id?: string, fragment?: string) => void; openSection: (section: WorkspaceSection, item?: string) => void;
 }) {
   const [sources, setSources] = useState<Source[] | null>(null);
   const [problem, setProblem] = useState('');
@@ -247,6 +293,7 @@ function Workspace({ project, sourceId, decisions, openSource, openDecisions }: 
   const [materialProblem, setMaterialProblem] = useState('');
   const transcriptAdded = sources?.some((item) => item.name === '07-transcript.txt');
   const draftAdded = sources?.some((item) => item.name === '08-draft.txt');
+  const showingSources = section === 'sources';
 
   useEffect(() => {
     const controller = new AbortController();
@@ -278,7 +325,7 @@ function Workspace({ project, sourceId, decisions, openSource, openDecisions }: 
     try {
       const material = await addDemoMaterial(project.id, kind);
       setSources((items) => [material, ...(items ?? []).filter((item) => item.id !== material.id)]);
-      if (!decisions) openSource(material.id);
+      if (showingSources) openSource(material.id);
       setRefresh((stamp) => stamp + 1);
     } catch (failure) { setMaterialProblem(formatError(failure)); }
     finally { setDemoUploading(false); }
@@ -287,11 +334,11 @@ function Workspace({ project, sourceId, decisions, openSource, openDecisions }: 
   return <div className="page workspace">
     <div className="page-heading">
       <div><h1>{project.title}</h1><p>Источники и проверяемые выводы по проекту</p></div>
-      {!!sources?.length && <button className="button primary" onClick={() => setUploading(true)}><Plus size={19} />Добавить источник</button>}
+      {(!!sources?.length || !showingSources) && <button className="button primary" onClick={() => setUploading(true)}><Plus size={19} />Добавить источник</button>}
     </div>
     <nav className="workspace-tabs" aria-label="Разделы проекта">
-      <button className={!decisions ? 'active' : ''} onClick={() => openSource()} aria-current={!decisions ? 'page' : undefined}><FileText size={17} />Источники</button>
-      <button className={decisions ? 'active' : ''} onClick={openDecisions} aria-current={decisions ? 'page' : undefined}><History size={17} />Решения</button>
+      {WORKSPACE_TABS.map(({ section: tab, label, icon: Icon }) => <button key={tab} className={section === tab ? 'active' : ''}
+        onClick={() => openSection(tab)} aria-current={section === tab ? 'page' : undefined}><Icon size={17} />{label}</button>)}
     </nav>
     {project.demo_package && sources && <section className="demo-materials" aria-label="Учебные материалы">
       <div><strong>Материалы демо</strong><small>{sources.filter((item) => item.status === 'complete').length} из {sources.length} источников обработано</small></div>
@@ -302,10 +349,13 @@ function Workspace({ project, sourceId, decisions, openSource, openDecisions }: 
     </section>}
     {materialProblem && <Alert>{materialProblem}</Alert>}
     {problem && <Alert>{problem} <button className="text-button" onClick={() => setRefresh((stamp) => stamp + 1)}>Повторить</button></Alert>}
-    {decisions && <Decisions key={refresh} projectId={project.id} onSource={openSource} />}
-    {!decisions && !problem && !sources && <div className="loading" role="status"><LoaderCircle className="spin" size={20} />Загружаем источники…</div>}
-    {!decisions && sources && sources.length === 0 && !sourceId && <section className="first-upload"><div className="section-intro"><span className="tile-icon"><ScanText size={21} /></span><div><h2>Добавьте первый источник</h2><p>Например, текст встречи, протокол или рабочую заметку.</p></div></div><UploadForm projectId={project.id} onUploaded={uploaded} /></section>}
-    {!decisions && sources && (sources.length > 0 || sourceId) && <div className="workspace-grid">
+    {section === 'decisions' && <Decisions key={refresh} projectId={project.id} onSource={openSource} />}
+    {section === 'repeats' && sources && <Repeats projectId={project.id} sourceCount={sources.filter((item) => ['note', 'minutes', 'transcript'].includes(item.kind)).length} onSource={openSource} />}
+    {section === 'minutes' && sources && <Minutes projectId={project.id} sources={sources} reviewId={reviewId}
+      openReview={(item) => openSection('minutes', item)} onSource={openSource} />}
+    {section !== 'decisions' && !problem && !sources && <div className="loading" role="status"><LoaderCircle className="spin" size={20} />Загружаем источники…</div>}
+    {showingSources && sources && sources.length === 0 && !sourceId && <section className="first-upload"><div className="section-intro"><span className="tile-icon"><ScanText size={21} /></span><div><h2>Добавьте первый источник</h2><p>Например, текст встречи, протокол или рабочую заметку.</p></div></div><UploadForm projectId={project.id} onUploaded={uploaded} /></section>}
+    {showingSources && sources && (sources.length > 0 || sourceId) && <div className="workspace-grid">
       <section className="source-library" aria-label="Источники">
         <div className="library-title"><h2>Источники</h2><span>{sources.length}</span></div>
         {sources.map((item) => <button key={item.id} className={`source-row ${item.id === sourceId ? 'selected' : ''}`} onClick={() => openSource(item.id)} aria-current={item.id === sourceId ? 'page' : undefined}>
@@ -369,11 +419,12 @@ function SourcePanel({ projectId, sourceId }: { projectId: string; sourceId: str
   if (problem) return <div className="panel"><Alert>{problem} <button className="text-button" onClick={() => setRetry((stamp) => stamp + 1)}>Повторить</button></Alert></div>;
   if (!source) return <div className="panel loading" role="status"><LoaderCircle className="spin" size={20} />Открываем источник…</div>;
   const isPending = source.status === 'queued' || source.status === 'running';
+  const extracted = ['.docx', '.pptx', '.xls'].includes(sourceExtension(source.name));
   return <section className="panel" aria-label="Источник и анализ">
     <div className="panel-header"><div className="panel-heading"><span className="tile-icon"><FileText size={20} /></span><div><h2>{source.name}</h2><p>Загружен {dateLabel(source.created_at)}</p></div></div><Chip status={source.status} /></div>
     <div className="view-switch" aria-label="Раздел источника">
       <button className={mode === 'result' ? 'active' : ''} aria-pressed={mode === 'result'} onClick={showResult}><Sparkles size={16} />Выводы</button>
-      <button className={mode === 'source' ? 'active' : ''} aria-pressed={mode === 'source'} onClick={() => setMode('source')}><FileText size={16} />Исходный текст</button>
+      <button className={mode === 'source' ? 'active' : ''} aria-pressed={mode === 'source'} onClick={() => setMode('source')}><FileText size={16} />{extracted ? 'Извлечённый текст' : 'Исходный текст'}</button>
     </div>
     {mode === 'source' ? <div className="source-reader">
       {evidence && <div className="reader-heading"><button className="text-button" onClick={showResult}><ArrowLeft size={16} />К выводам</button><span>{evidence.line_from === evidence.line_to ? `Строка ${evidence.line_from}` : `Строки ${evidence.line_from}–${evidence.line_to}`}</span></div>}
@@ -384,8 +435,10 @@ function SourcePanel({ projectId, sourceId }: { projectId: string; sourceId: str
       })}</div>
     </div> : <div className="analysis" aria-live="polite">
       {isPending && <div className="analysis-message" role="status"><LoaderCircle className="spin" size={25} /><div><h3>{source.status === 'queued' ? 'Источник в очереди' : 'Агент проверяет источник'}</h3><p>Статус обновится автоматически. Можно перейти в другой проект и вернуться позже.</p></div></div>}
-      {source.status === 'failed' && <Alert>{source.failure === 'rate_limit' ? 'DeepSeek временно ограничил запросы.' : 'Анализ не завершился.'} Исходный текст сохранён.</Alert>}
+      {source.status === 'failed' && <Alert>{source.failure === 'rate_limit' ? 'DeepSeek временно ограничил запросы.'
+        : source.failure === 'invalid_output' ? 'Не удалось подтвердить выводы DeepSeek.' : 'Анализ не завершился.'} Исходный текст сохранён.</Alert>}
       {source.status === 'complete' && <><div className="result-heading"><h3>Выводы по документу</h3><span><Check size={14} />{source.model ? 'Анализ DeepSeek' : 'Анализ завершён'}</span></div>
+        {source.result?.partial && <div className="decision-notice">Частичный результат. Показаны выводы с проверенными цитатами.</div>}
         {source.result?.findings.length ? <div className="findings">{source.result.findings.map((item, index) => <article className="finding" key={`${item.line_from}-${index}`}>
           <span className={`finding-kind ${item.kind}`}>{KIND_TEXT[item.kind]}</span><h4>{item.text}</h4>
           <blockquote>{item.quote}</blockquote>
