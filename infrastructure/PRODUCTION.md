@@ -103,4 +103,6 @@ sudo -n python3 -B stage_tls_certificate.py meetings.lumaraapp.ru \
 | `meeting-intelligence/backend` | `09411da00ab2` | `sha256:5f041b6069e927e3b7ea7bc1317200ca4709f17978c49491edba8abc7a37fb92` |
 | `meeting-intelligence/web` | `a7f7d947e618` | `sha256:cf21441daaa6b267187070699d3941372c520902c079430a2284e6fb235f687b` |
 
+По запросу заказчика для публичной приёмки обе часовые квоты анализа временно установлены в `0` в серверном `.env`. Для этого обновлён API из `0372b9d2a06b` с digest `sha256:5abd4a08d3ec1c0650cd9c5be51dd1b4d00d866fbfa5cb8cbe292cd5ba274748`. Чтобы вернуть прежний режим, задай `HOURLY_ANALYSES=40` и `HOURLY_ANALYSES_PER_SESSION=16`, затем пересоздай `api`.
+
 [Полный маршрут проверки S3](../docs/DEVELOPMENT_PLAN.md#s3-повторы-и-независимая-сверка)
