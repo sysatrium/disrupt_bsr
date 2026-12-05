@@ -122,3 +122,15 @@ sudo -n python3 -B stage_tls_certificate.py meetings.lumaraapp.ru \
 | `web` | `sha256:65d60a3b0b54f0ad53b667196fbf75d86b0339b5b19fd67cbf6dc38e0dd2f1e4` |
 
 [Полный маршрут проверки S3](../docs/DEVELOPMENT_PLAN.md#s3-повторы-и-независимая-сверка)
+
+### Демоверсия S4
+
+5 декабря 2026 года обновлён отдельный проект Meeting Intelligence по [публичному адресу](https://meetings.lumaraapp.ru:8443/). Миграция `0004_project_checks` расширила допустимые типы заданий очереди. До и после обновления в базе было 50 источников. Архив PostgreSQL и прежняя конфигурация сохранены в закрытом каталоге `backups/before-s4.*`, оглавление архива проверено через `pg_restore --list`. HTTPS, состояния сервисов и обе временно отключённые часовые квоты проверены. Контейнеры Lumara сохранили свои идентификаторы.
+
+| Сервис | Исходный коммит | Digest сборки S4 |
+| --- | --- | --- |
+| `api` и `migrate` | `5898494da6c5` | `sha256:9a8782deffaf0546427cbdf3a39f3e19e949338602d0b2fac92c79d8965f09a6` |
+| `worker` | `c2406bc7f83a` | `sha256:a7a1b668cc9a3eea5a4bef0238fb569f136328c9e183df625077d41d7209d858` |
+| `web` | `5898494da6c5` | `sha256:8646a8d0c4a0787ff1b38038a4f02f4cbb5e1bc3757384e02ec6fd53953d5c8a` |
+
+[Полный маршрут проверки S4](../docs/DEVELOPMENT_PLAN.md#s4-поручения-и-утверждения)
