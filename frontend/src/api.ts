@@ -73,6 +73,49 @@ export interface RepeatView {
   }[] } | null;
 }
 
+export interface SnapshotCheck<T> {
+  run_id: string | null;
+  status: Status | 'idle';
+  result: T | null;
+  outdated: boolean;
+}
+
+export interface TaskAction {
+  action: string;
+  assignee: string | null;
+  due_quote: string | null;
+  date: string | null;
+  evidence: Evidence;
+  card: {
+    task_id: string;
+    title: string;
+    status: 'open' | 'done';
+    assignee: string | null;
+    due_at: string | null;
+    updated_at: string | null;
+    row: number;
+    evidence: Evidence;
+  } | null;
+  issues: ('missing' | 'overdue' | 'stale')[];
+}
+
+export type TasksView = SnapshotCheck<{
+  actions: TaskAction[];
+  registry_name: string;
+  checked_at: string;
+  partial: boolean;
+}> & { registry_name: string | null };
+
+export interface CheckedClaim {
+  assertion: string;
+  verdict: 'supported' | 'contradicted' | 'insufficient_evidence';
+  explanation: string;
+  evidence: Evidence;
+  related: Evidence[];
+}
+
+export type ClaimsView = SnapshotCheck<{ claims: CheckedClaim[]; partial: boolean }>;
+
 export interface MinutesSummary {
   id: string;
   transcript_id: string;
@@ -138,6 +181,22 @@ export function getRepeats(projectId: string, signal?: AbortSignal) {
 
 export function startRepeats(projectId: string) {
   return request<RepeatView>(`/projects/${projectId}/repeats`, { method: 'POST' });
+}
+
+export function getTasks(projectId: string, signal?: AbortSignal) {
+  return request<TasksView>(`/projects/${projectId}/tasks`, { signal });
+}
+
+export function startTasks(projectId: string) {
+  return request<TasksView>(`/projects/${projectId}/tasks`, { method: 'POST' });
+}
+
+export function getClaims(projectId: string, transcriptId: string, signal?: AbortSignal) {
+  return request<ClaimsView>(`/projects/${projectId}/claims?transcript_id=${encodeURIComponent(transcriptId)}`, { signal });
+}
+
+export function startClaims(projectId: string, transcriptId: string) {
+  return request<ClaimsView>(`/projects/${projectId}/claims?transcript_id=${encodeURIComponent(transcriptId)}`, { method: 'POST' });
 }
 
 export function getMinutesReviews(projectId: string, signal?: AbortSignal) {

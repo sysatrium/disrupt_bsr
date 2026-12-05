@@ -10,14 +10,16 @@ from sqlalchemy import and_, delete, or_, select, update
 
 from . import config
 from .analysis import analyze, build_agent, recover_analysis
+from .claim_checks import ClaimsResult, analyze_claims, build_claims_agent
 from .db import AnalysisJob, Document, GuestSession, MinutesReview, SessionFactory
 from .decisions import HistorySource, analyze_history, build_decision_agent
 from .minutes import MinutesChecked, MinutesGenerated, build_minutes_agents, check_minutes, generate_minutes
 from .repeats import RepeatResult, analyze_repeats, build_repeat_agent
 from .schemas import AnalysisResult, DecisionHistory
+from .task_checks import TaskResult, analyze_tasks, build_tasks_agent
 
 log = logging.getLogger("worker")
-JobResult = AnalysisResult | DecisionHistory | RepeatResult | MinutesGenerated | MinutesChecked
+JobResult = AnalysisResult | DecisionHistory | RepeatResult | MinutesGenerated | MinutesChecked | TaskResult | ClaimsResult
 
 
 @dataclass(frozen=True)
@@ -98,6 +100,8 @@ async def run_worker():
     decision_agent = build_decision_agent()
     repeat_agent = build_repeat_agent()
     generator, checker = build_minutes_agents()
+    tasks_agent = build_tasks_agent()
+    claims_agent = build_claims_agent()
     next_cleanup = 0.0
     while True:
         loop_time = asyncio.get_running_loop().time()
@@ -118,6 +122,10 @@ async def run_worker():
                     result = await analyze_history(decision_agent, claimed.sources)
                 elif claimed.step == "repeats":
                     result = await analyze_repeats(repeat_agent, claimed.sources)
+                elif claimed.step == "tasks" and len(claimed.sources) > 1 and claimed.sources[-1].kind == "task_register":
+                    result = await analyze_tasks(tasks_agent, claimed.sources)
+                elif claimed.step == "claims" and claimed.sources and claimed.sources[0].kind == "transcript":
+                    result = await analyze_claims(claims_agent, claimed.sources)
                 elif claimed.step == "minutes_generate" and len(claimed.sources) == 1:
                     result = await generate_minutes(generator, claimed.sources[0])
                 elif claimed.step == "minutes_check" and len(claimed.sources) == 1 and claimed.draft is not None:

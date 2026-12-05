@@ -1,11 +1,12 @@
 import * as Dialog from '@radix-ui/react-dialog';
-import { ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUpRight, AudioLines, Check, ChevronRight, CircleAlert, ClipboardCheck, ClipboardList, FileText, Folder, FolderOpen, History, Layers3, ListRestart, LoaderCircle, Plus, ScanText, Sparkles, Upload, X } from 'lucide-react';
+import { ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUpRight, AudioLines, Check, ChevronRight, CircleAlert, ClipboardCheck, ClipboardList, FileText, Folder, FolderOpen, History, Layers3, ListRestart, LoaderCircle, Plus, ScanText, ShieldCheck, Sparkles, Upload, X } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { addDemoMaterial, createProject, getProjects, getSource, getSources, startDemo, uploadSource } from './api';
 import type { Finding, Project, Source, SourceDetail, SourceKind, Status } from './api';
 import { Decisions } from './decisions';
 import { Minutes, Repeats } from './meeting-review';
+import { Claims, Tasks } from './project-checks';
 
 const STATUS_TEXT: Record<Status, string> = {
   queued: 'В очереди', running: 'Анализируется', complete: 'Готово', failed: 'Ошибка',
@@ -54,6 +55,8 @@ const WORKSPACE_TABS = [
   { section: 'decisions', label: 'Решения', icon: History },
   { section: 'repeats', label: 'Повторы', icon: ListRestart },
   { section: 'minutes', label: 'Протокол', icon: ClipboardCheck },
+  { section: 'tasks', label: 'Поручения', icon: ClipboardList },
+  { section: 'claims', label: 'Утверждения', icon: ShieldCheck },
 ] as const;
 type WorkspaceSection = (typeof WORKSPACE_TABS)[number]['section'];
 
@@ -238,7 +241,9 @@ function UploadForm({ projectId, onUploaded }: { projectId: string; onUploaded: 
       setError(`Файл ${extension} должен быть не больше ${format.label}.`);
       return;
     }
-    if (!selection || kind === defaultSourceKind(selection.file.name)) setKind(defaultSourceKind(file.name));
+    if (!selection || kind === defaultSourceKind(selection.file.name) || (kind === 'task_register' && extension !== '.csv')) {
+      setKind(defaultSourceKind(file.name));
+    }
     setSelection({ file, key: crypto.randomUUID() });
   }
 
@@ -264,7 +269,7 @@ function UploadForm({ projectId, onUploaded }: { projectId: string; onUploaded: 
       <div>
         <label htmlFor={`${fieldId}-kind`}>Тип источника</label>
         <select id={`${fieldId}-kind`} value={kind} onChange={(event) => { setKind(event.target.value as SourceKind); setSelection({ ...selection, key: crypto.randomUUID() }); }} disabled={sending}>
-          {(Object.keys(SOURCE_KINDS) as SourceKind[]).filter((value) => value !== 'task_register').map((value) => <option key={value} value={value}>{SOURCE_KINDS[value]}</option>)}
+          {(Object.keys(SOURCE_KINDS) as SourceKind[]).filter((value) => value !== 'task_register' || sourceExtension(selection.file.name) === '.csv').map((value) => <option key={value} value={value}>{SOURCE_KINDS[value]}</option>)}
         </select>
       </div>
       <div>
@@ -353,6 +358,8 @@ function Workspace({ project, sourceId, section, reviewId, openSource, openSecti
     {section === 'repeats' && sources && <Repeats projectId={project.id} sourceCount={sources.filter((item) => ['note', 'minutes', 'transcript'].includes(item.kind)).length} onSource={openSource} />}
     {section === 'minutes' && sources && <Minutes projectId={project.id} sources={sources} reviewId={reviewId}
       openReview={(item) => openSection('minutes', item)} onSource={openSource} />}
+    {section === 'tasks' && sources && <Tasks projectId={project.id} sources={sources} onSource={openSource} />}
+    {section === 'claims' && sources && <Claims projectId={project.id} sources={sources} onSource={openSource} />}
     {section !== 'decisions' && !problem && !sources && <div className="loading" role="status"><LoaderCircle className="spin" size={20} />Загружаем источники…</div>}
     {showingSources && sources && sources.length === 0 && !sourceId && <section className="first-upload"><div className="section-intro"><span className="tile-icon"><ScanText size={21} /></span><div><h2>Добавьте первый источник</h2><p>Например, текст встречи, протокол или рабочую заметку.</p></div></div><UploadForm projectId={project.id} onUploaded={uploaded} /></section>}
     {showingSources && sources && (sources.length > 0 || sourceId) && <div className="workspace-grid">

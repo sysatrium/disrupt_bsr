@@ -14,13 +14,19 @@ from starlette.concurrency import run_in_threadpool
 from demo.load_package import DemoPackage, load_demo_package
 
 from . import config
+from .claim_checks import ClaimsView
 from .db import AnalysisJob, Document, GuestSession, MinutesReview, Project, SessionFactory
 from .documents import SourceError, extract_text, source_extension, upload_limit
-from .history import HISTORY_KINDS, REPEAT_KINDS, history_view, queue_history, snapshot_ids, snapshot_jobs, source_date
+from .history import HISTORY_KINDS, REPEAT_KINDS, history_view, queue_history, snapshot_ids, snapshot_jobs, snapshot_results, source_date
 from .minutes import MinutesCreate, MinutesSummary, MinutesView, MinutesVote
 from .repeats import RepeatView
 from .reviews import apply_change, draft_input, find_review, review_jobs, review_summary, review_view
 from .schemas import DecisionHistoryView, DocumentDetail, DocumentView, ProjectCreate, ProjectView, SourceKind
+from .task_checks import TaskResult, TasksView, evaluate_tasks
+from .task_registry import read_registry
+
+TASK_SOURCES = {"note", "minutes", "transcript", "correspondence"}
+CLAIM_SOURCES = HISTORY_KINDS - {"transcript"}
 
 app = FastAPI(title="Meeting Intelligence")
 
@@ -179,11 +185,9 @@ def read_history(project_id: UUID, db: Database, guest: Guest):
 @app.get("/api/projects/{project_id}/repeats", response_model=RepeatView)
 def read_repeats(project_id: UUID, db: Database, guest: Guest):
     project = owned_project(db, guest, project_id)
-    jobs = snapshot_jobs(project, "repeats")
-    current = db.scalar(jobs.limit(1))
+    current, published = snapshot_results(db, project, "repeats")
     if current is None:
         return RepeatView(status="idle")
-    published = current if current.status == "complete" else db.scalar(jobs.where(AnalysisJob.status == "complete").limit(1))
     return RepeatView(
         run_id=current.id, status=current.status, result=published.result if published else None,
         outdated=bool(published and published.snapshot != snapshot_ids(db, project.id, REPEAT_KINDS)),
@@ -208,6 +212,85 @@ def start_repeats(project_id: UUID, db: Database, guest: Guest):
     db.add(job)
     db.commit()
     return read_repeats(project_id, db, guest)
+
+
+def latest_registry(db: Session, project: Project) -> Document | None:
+    return db.scalar(select(Document).where(
+        Document.project_id == project.id, Document.kind == "task_register",
+    ).order_by(Document.created_at.desc(), Document.id.desc()).limit(1))
+
+
+def tasks_view(db: Session, project: Project, registry: Document | None) -> TasksView:
+    current, published = snapshot_results(db, project, "tasks")
+    if current is None:
+        return TasksView(status="idle", registry_name=registry.name if registry else None)
+    snapshot = snapshot_ids(db, project.id, TASK_SOURCES) + ([str(registry.id)] if registry else [])
+    result = evaluate_tasks(
+        TaskResult.model_validate(published.result), datetime.now(UTC), project.timezone, project.stale_after_days,
+    ) if published else None
+    return TasksView(
+        status=current.status, run_id=current.id, result=result, registry_name=registry.name if registry else None,
+        outdated=bool(published and published.snapshot != snapshot),
+    )
+
+
+def queue_project_check(db: Session, project: Project, step: str, snapshot: list[str], subject: UUID | None = None):
+    latest = db.scalar(snapshot_jobs(project, step).limit(1))
+    scoped = latest if subject is None else db.scalar(snapshot_jobs(project, step, subject).limit(1))
+    if scoped and scoped.snapshot == snapshot and scoped.status != "failed":
+        return
+    check_analysis_quota(db, project.owner_id, 1)
+    db.add(AnalysisJob(project_id=project.id, step=step,
+                       history_version=latest.history_version + 1 if latest else 1, snapshot=snapshot))
+    db.commit()
+
+
+@app.get("/api/projects/{project_id}/tasks", response_model=TasksView)
+def read_tasks(project_id: UUID, db: Database, guest: Guest):
+    project = owned_project(db, guest, project_id)
+    return tasks_view(db, project, latest_registry(db, project))
+
+
+@app.post("/api/projects/{project_id}/tasks", response_model=TasksView, status_code=202)
+def start_tasks(project_id: UUID, db: Database, guest: Guest):
+    project = owned_project(db, guest, project_id)
+    db.execute(select(func.pg_advisory_xact_lock(3701692)))
+    registry = latest_registry(db, project)
+    if registry is None:
+        raise HTTPException(422, "Добавьте CSV с типом «Реестр задач».")
+    snapshot = snapshot_ids(db, project.id, TASK_SOURCES)
+    if not snapshot:
+        raise HTTPException(422, "Добавьте протокол, расшифровку, переписку или заметку с поручениями.")
+    queue_project_check(db, project, "tasks", snapshot + [str(registry.id)])
+    return tasks_view(db, project, registry)
+
+
+def claims_view(db: Session, project: Project, transcript_id: UUID) -> ClaimsView:
+    current, published = snapshot_results(db, project, "claims", transcript_id)
+    if current is None:
+        return ClaimsView(status="idle")
+    snapshot = [str(transcript_id), *snapshot_ids(db, project.id, CLAIM_SOURCES)]
+    return ClaimsView(
+        status=current.status, run_id=current.id, result=published.result if published else None,
+        outdated=bool(published and published.snapshot != snapshot),
+    )
+
+
+@app.get("/api/projects/{project_id}/claims", response_model=ClaimsView)
+def read_claims(project_id: UUID, transcript_id: UUID, db: Database, guest: Guest):
+    project = owned_project(db, guest, project_id)
+    draft_input(db, project.id, transcript_id, "transcript")
+    return claims_view(db, project, transcript_id)
+
+
+@app.post("/api/projects/{project_id}/claims", response_model=ClaimsView, status_code=202)
+def start_claims(project_id: UUID, transcript_id: UUID, db: Database, guest: Guest):
+    project = owned_project(db, guest, project_id)
+    draft_input(db, project.id, transcript_id, "transcript")
+    db.execute(select(func.pg_advisory_xact_lock(3701692)))
+    snapshot = [str(transcript_id), *snapshot_ids(db, project.id, CLAIM_SOURCES)]
+    queue_project_check(db, project, "claims", snapshot, transcript_id)
+    return claims_view(db, project, transcript_id)
 
 
 @app.get("/api/projects/{project_id}/minutes", response_model=list[MinutesSummary])
@@ -362,6 +445,13 @@ async def upload(
     except SourceError as error:
         raise HTTPException(error.status, str(error)) from error
     source_kind = kind or ("note" if extension == ".txt" else "document")
+    if source_kind == "task_register":
+        if extension != ".csv":
+            raise HTTPException(415, "Для типа «Реестр задач» выберите файл CSV.")
+        try:
+            await run_in_threadpool(read_registry, content, upload_key, name)
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from error
     return await run_in_threadpool(
         store_upload, db, project, upload_key, name, content, source_kind, meeting_date or source_date(content),
     )

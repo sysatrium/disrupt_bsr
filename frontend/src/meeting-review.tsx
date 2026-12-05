@@ -15,7 +15,7 @@ function errorText(error: unknown) {
   return error instanceof Error ? error.message : 'Произошла ошибка. Попробуйте ещё раз.';
 }
 
-function Citation({ projectId, evidence, onSource }: { projectId: string; evidence: Evidence; onSource: SourceNavigation }) {
+export function Citation({ projectId, evidence, onSource }: { projectId: string; evidence: Evidence; onSource: SourceNavigation }) {
   return <div className="review-citation"><blockquote>{evidence.quote}</blockquote><EvidenceLink projectId={projectId} evidence={evidence} onSource={onSource} /></div>;
 }
 
