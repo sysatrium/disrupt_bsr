@@ -1,0 +1,102 @@
+name: meeting-intelligence-production
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+
+x-backend: &backend
+  image: ${MEETING_BACKEND_IMAGE:?Set the approved backend digest}
+  platform: linux/amd64
+  restart: unless-stopped
+  logging: *logging
+
+x-database-env: &database-env
+  DATABASE_URL: postgresql+psycopg://meeting:${POSTGRES_PASSWORD:?Set a dedicated URL-safe database password}@db:5432/meeting
+
+services:
+  db:
+    image: postgres:17-alpine@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24
+    platform: linux/amd64
+    environment:
+      POSTGRES_USER: meeting
+      POSTGRES_DB: meeting
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set a dedicated URL-safe database password}
+    command: [postgres, -c, shared_buffers=64MB, -c, max_connections=35]
+    volumes:
+      - database:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD-SHELL, pg_isready -U meeting -d meeting]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    cpus: 0.75
+    mem_limit: 512m
+    restart: unless-stopped
+    logging: *logging
+
+  migrate:
+    <<: *backend
+    command: alembic upgrade head
+    restart: "no"
+    environment: *database-env
+    depends_on:
+      db:
+        condition: service_healthy
+    cpus: 0.5
+    mem_limit: 256m
+
+  api:
+    <<: *backend
+    command: uvicorn backend.api:app --host 0.0.0.0 --port 8000 --no-access-log
+    environment:
+      <<: *database-env
+      COOKIE_SECURE: "true"
+      HOURLY_SESSIONS: "100"
+      HOURLY_ANALYSES: "40"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=2).close()"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 8s
+    cpus: 0.5
+    mem_limit: 256m
+
+  worker:
+    <<: *backend
+    command: python -m backend.worker
+    environment:
+      <<: *database-env
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:?Set the dedicated DeepSeek API key}
+      DEEPSEEK_MODEL: ${DEEPSEEK_MODEL:-deepseek-flash}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    cpus: 0.75
+    mem_limit: 384m
+
+  web:
+    image: ${MEETING_WEB_IMAGE:?Set the approved web digest}
+    platform: linux/amd64
+    ports:
+      - "127.0.0.1:18787:8080"
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, "http://127.0.0.1:8080/api/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 6
+    cpus: 0.25
+    mem_limit: 128m
+    restart: unless-stopped
+    logging: *logging
+
+volumes:
+  database:
