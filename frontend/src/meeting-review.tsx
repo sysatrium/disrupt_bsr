@@ -148,23 +148,26 @@ export function Minutes({ projectId, sources, reviewId, openReview, onSource }: 
 
   return <section className="meeting-review" aria-labelledby="minutes-heading">
     <div className="review-heading"><div className="section-intro"><span className="tile-icon"><ClipboardCheck size={22} /></span><div><h2 id="minutes-heading">Протокол встречи</h2><p>Создайте черновик и сверьте его с расшифровкой.</p></div></div></div>
-    {summaries.length > 0 && <label className="review-picker">Разборы протоколов
-      <select value={reviewId ?? ''} onChange={(event) => { setProblem(''); openReview(event.target.value || undefined); }}>
+    {summaries.length > 0 && <div className="review-picker">
+      <label htmlFor="minutes-review">Разборы протоколов</label>
+      <select id="minutes-review" value={reviewId ?? ''} onChange={(event) => { setProblem(''); openReview(event.target.value || undefined); }}>
         <option value="">Новый разбор</option>
         {summaries.map((item) => <option key={item.id} value={item.id}>{sourceName(item.transcript_id)} · {item.draft_document_id ? sourceName(item.draft_document_id) : 'сгенерированный черновик'} · {datesAndTimes.format(new Date(item.created_at))}</option>)}
       </select>
-    </label>}
+    </div>}
     {problem && <div className="alert" role="alert">{problem}</div>}
     {!active && reviewId && !problem && <div className="decision-notice" role="status"><LoaderCircle className="spin" size={18} />Загружаем разбор…</div>}
     {(!reviewId || active?.check.status === 'failed' || active?.check.status === 'skipped') && (selectedTranscript ?
       <form className="panel review-form" onSubmit={submit}>
-        <label>Расшифровка<select value={selectedTranscript.id} onChange={(event) => { setTranscriptId(event.target.value); setDraftId(''); }}>
+        <div className="review-field"><label htmlFor="minutes-transcript">Расшифровка</label>
+          <select id="minutes-transcript" value={selectedTranscript.id} onChange={(event) => { setTranscriptId(event.target.value); setDraftId(''); }}>
           {transcripts.map((source) => <option key={source.id} value={source.id}>{source.name}</option>)}
-        </select></label>
-        <label>Черновик<select value={selectedDraft?.id ?? ''} onChange={(event) => setDraftId(event.target.value)}>
+        </select></div>
+        <div className="review-field"><label htmlFor="minutes-draft">Черновик</label>
+          <select id="minutes-draft" value={selectedDraft?.id ?? ''} onChange={(event) => setDraftId(event.target.value)}>
           <option value="">Сгенерировать черновик</option>
           {drafts.map((source) => <option key={source.id} value={source.id}>{source.name}</option>)}
-        </select></label>
+        </select></div>
         <button className="button primary" disabled={sending}>{sending && <LoaderCircle className="spin" size={17} />}{selectedDraft ? 'Сверить черновик' : 'Создать и сверить'}</button>
       </form> : <div className="panel decision-empty">Добавьте источник типа «Расшифровка» для разбора встречи.</div>)}
     {active && <>
