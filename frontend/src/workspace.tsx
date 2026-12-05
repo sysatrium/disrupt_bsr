@@ -1,15 +1,20 @@
 import * as Dialog from '@radix-ui/react-dialog';
-import { ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUpRight, AudioLines, Check, ChevronRight, CircleAlert, ClipboardList, FileText, Folder, FolderOpen, Layers3, LoaderCircle, Plus, ScanText, Sparkles, Upload, X } from 'lucide-react';
+import { ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUpRight, AudioLines, Check, ChevronRight, CircleAlert, ClipboardList, FileText, Folder, FolderOpen, History, Layers3, LoaderCircle, Plus, ScanText, Sparkles, Upload, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
-import { createProject, getProjects, getSource, getSources, uploadSource } from './api';
-import type { Finding, Project, Source, SourceDetail, Status } from './api';
+import { addDemoMaterial, createProject, getProjects, getSource, getSources, startDemo, uploadSource } from './api';
+import type { Finding, Project, Source, SourceDetail, SourceKind, Status } from './api';
+import { Decisions } from './decisions';
 
 const STATUS_TEXT: Record<Status, string> = {
   queued: 'В очереди', running: 'Анализируется', complete: 'Готово', failed: 'Ошибка',
 };
 const KIND_TEXT: Record<Finding['kind'], string> = {
   action: 'Поручение', decision: 'Решение', question: 'Открытый вопрос', fact: 'Факт',
+};
+const SOURCE_KINDS: Record<SourceKind, string> = {
+  note: 'Заметка', minutes: 'Протокол', transcript: 'Расшифровка', decision: 'Решение',
+  correspondence: 'Переписка', task_register: 'Реестр задач', minutes_draft: 'Черновик протокола',
 };
 const DEMO_TEXT = `Рабочая встреча по запуску пилота
 Дата: 19 ноября 2026 года
@@ -21,18 +26,21 @@ const DEMO_TEXT = `Рабочая встреча по запуску пилот�
 `;
 
 const dateFormat = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'long' });
+const meetingDateFormat = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'long', timeZone: 'UTC' });
 
 function dateLabel(date: string) {
-  return dateFormat.format(new Date(date));
+  return (date.length === 10 ? meetingDateFormat : dateFormat).format(new Date(date));
 }
 
 function route() {
   const [, resource, project, section, source] = window.location.pathname.split('/');
-  return { project: resource === 'projects' ? project : undefined, source: section === 'sources' ? source : undefined };
+  return { project: resource === 'projects' ? project : undefined, source: section === 'sources' ? source : undefined, decisions: section === 'decisions' };
 }
 
-function routeTo(project?: string, source?: string) {
-  return project ? `/projects/${project}${source ? `/sources/${source}` : ''}` : '/';
+function routeTo(project?: string, source?: string, decisions = false, fragment = '') {
+  if (!project) return '/';
+  if (decisions) return `/projects/${project}/decisions`;
+  return `/projects/${project}${source ? `/sources/${source}${fragment}` : ''}`;
 }
 
 function formatError(error: unknown) {
@@ -91,6 +99,9 @@ export function App() {
   const [problem, setProblem] = useState('');
   const [retry, setRetry] = useState(0);
   const [creating, setCreating] = useState(false);
+  const [creatingDemo, setCreatingDemo] = useState(false);
+  const [demoProblem, setDemoProblem] = useState('');
+  const demoKey = useRef<string | null>(null);
   const project = projects?.find((item) => item.id === page.project);
 
   useEffect(() => {
@@ -107,10 +118,24 @@ export function App() {
     return () => controller.abort();
   }, [retry]);
 
-  function navigate(projectId?: string, sourceId?: string) {
-    const target = routeTo(projectId, sourceId);
-    if (window.location.pathname !== target || window.location.hash) window.history.pushState(null, '', target);
+  function navigate(projectId?: string, sourceId?: string, decisions = false, fragment = '') {
+    const target = routeTo(projectId, sourceId, decisions, fragment);
+    if (window.location.pathname + window.location.hash !== target) window.history.pushState(null, '', target);
     setPage(route());
+  }
+
+  async function createDemo() {
+    if (creatingDemo) return;
+    if (!demoKey.current) demoKey.current = crypto.randomUUID();
+    setCreatingDemo(true);
+    setDemoProblem('');
+    try {
+      const created = await startDemo(demoKey.current);
+      setProjects((current) => [created, ...(current ?? []).filter((item) => item.id !== created.id)]);
+      demoKey.current = null;
+      navigate(created.id);
+    } catch (failure) { setDemoProblem(formatError(failure)); }
+    finally { setCreatingDemo(false); }
   }
 
   return <div className="app-shell">
@@ -137,13 +162,20 @@ export function App() {
       {!problem && !projects && <div className="page loading" role="status"><LoaderCircle className="spin" size={20} />Загружаем проекты…</div>}
       {projects && page.project && !project && <div className="page"><Alert>Этот проект недоступен в текущем сеансе. <button className="text-button" onClick={() => navigate()}>К проектам</button></Alert></div>}
       {projects && !page.project && <div className="page">
-        <div className="page-heading"><div><h1>Проекты</h1><p>Загружайте рабочие документы и проверяйте выводы по источникам.</p></div><button className="button primary" onClick={() => setCreating(true)}><Plus size={19} />Новый проект</button></div>
+        <div className="page-heading"><div><h1>Проекты</h1><p>Загружайте рабочие документы и проверяйте выводы по источникам.</p></div><button className="button secondary" onClick={() => setCreating(true)}><Plus size={19} />Новый проект</button></div>
+        <section className="demo-callout panel" aria-label="Учебный проект">
+          <span className="tile-icon"><Sparkles size={22} /></span>
+          <div><h2>Запуск пилота</h2><p>Шесть учебных источников. Посмотрите, как менялась география пилота и что команда согласовала.</p></div>
+          <button className="button primary" onClick={createDemo} disabled={creatingDemo}>{creatingDemo ? <LoaderCircle size={16} className="spin" /> : <Sparkles size={16} />}{creatingDemo ? 'Создаём демопроект…' : 'Начать демо'}</button>
+        </section>
+        {demoProblem && <Alert>{demoProblem}</Alert>}
         {projects.length === 0 ? <div className="landing-empty">
           <div className="empty-illustration" aria-hidden="true"><div className="illustration-back"><FileText size={28} /></div><div className="illustration-front"><FolderOpen size={36} /></div><Sparkles className="illustration-spark" size={24} /></div>
           <h2>Начните с первого проекта</h2><p>У каждого проекта будут свои документы и результаты анализа.</p><button className="button primary" onClick={() => setCreating(true)}>Создать проект<ArrowRight size={17} /></button>
-        </div> : <div className="projects-grid">{projects.map((item) => <button className="project-card" key={item.id} onClick={() => navigate(item.id)}><span className="tile-icon"><FolderOpen size={22} /></span><span className="project-card-label"><strong>{item.title}</strong><small>Создан {dateLabel(item.created_at)}</small></span><ArrowUpRight size={18} className="project-arrow" /></button>)}</div>}
+        </div> : <div className="projects-grid">{projects.map((item) => <button className="project-card" key={item.id} onClick={() => navigate(item.id)}><span className="tile-icon"><FolderOpen size={22} /></span><span className="project-card-label"><strong>{item.title}</strong><small>{item.demo_package ? `Демо · ${dateLabel(item.created_at)}` : `Создан ${dateLabel(item.created_at)}`}</small></span><ArrowUpRight size={18} className="project-arrow" /></button>)}</div>}
       </div>}
-      {project && <Workspace key={project.id} project={project} sourceId={page.source} openSource={(source) => navigate(project.id, source)} />}
+      {project && <Workspace key={project.id} project={project} sourceId={page.source} decisions={page.decisions}
+        openSource={(source, fragment) => navigate(project.id, source, false, fragment)} openDecisions={() => navigate(project.id, undefined, true)} />}
     </main>
     <Modal open={creating} onOpen={setCreating} title="Новый проект" description="Документы и результаты будут храниться в этом проекте.">
       {creating && <ProjectForm onCreated={(created) => { setProjects((current) => [created, ...(current ?? [])]); setCreating(false); navigate(created.id); }} />}
@@ -157,6 +189,8 @@ function UploadForm({ projectId, onUploaded }: { projectId: string; onUploaded: 
   const [error, setError] = useState('');
   const [dragging, setDragging] = useState(false);
   const [sending, setSending] = useState(false);
+  const [kind, setKind] = useState<SourceKind>('note');
+  const [meetingDate, setMeetingDate] = useState('');
 
   function selectFile(file?: File) {
     if (!file || sending) return;
@@ -174,7 +208,7 @@ function UploadForm({ projectId, onUploaded }: { projectId: string; onUploaded: 
     if (!selection || sending) return;
     setSending(true);
     setError('');
-    try { onUploaded(await uploadSource(projectId, selection.file, selection.key)); }
+    try { onUploaded(await uploadSource(projectId, selection.file, selection.key, kind, meetingDate)); }
     catch (error) { setError(formatError(error)); }
     finally { setSending(false); }
   }
@@ -187,6 +221,12 @@ function UploadForm({ projectId, onUploaded }: { projectId: string; onUploaded: 
       <div className="upload-icon">{selection ? <FileText size={24} /> : <Upload size={24} />}</div>
       {selection ? <><strong className="selected-file" title={selection.file.name}>{selection.file.name}</strong><button type="button" className="text-button" onClick={() => input.current?.click()} disabled={sending}>Заменить файл</button></> : <><strong>Перетащите текстовый файл сюда</strong><button type="button" className="button secondary" onClick={() => input.current?.click()}>Выбрать файл</button><small>.txt · UTF-8 · до 32 КБ</small></>}
     </div>
+    {selection && <details className="upload-metadata">
+      <summary>Тип и дата источника</summary>
+      <div><label>Тип<select value={kind} onChange={(event) => { setKind(event.target.value as SourceKind); setSelection({ ...selection, key: crypto.randomUUID() }); }} disabled={sending}>
+        {(Object.keys(SOURCE_KINDS) as SourceKind[]).filter((value) => value !== 'task_register').map((value) => <option key={value} value={value}>{SOURCE_KINDS[value]}</option>)}
+      </select></label><label>Дата встречи<input type="date" value={meetingDate} onChange={(event) => { setMeetingDate(event.target.value); setSelection({ ...selection, key: crypto.randomUUID() }); }} disabled={sending} /></label></div>
+    </details>}
     {error && <Alert>{error}</Alert>}
     <div className="upload-controls">
       <button type="button" className="text-button" disabled={sending} onClick={() => selectFile(new File([DEMO_TEXT], 'Встреча по запуску пилота.txt', { type: 'text/plain' }))}><ArrowDownToLine size={16} />Взять учебный файл</button>
@@ -196,11 +236,17 @@ function UploadForm({ projectId, onUploaded }: { projectId: string; onUploaded: 
   </form>;
 }
 
-function Workspace({ project, sourceId, openSource }: { project: Project; sourceId?: string; openSource: (id?: string) => void }) {
+function Workspace({ project, sourceId, decisions, openSource, openDecisions }: {
+  project: Project; sourceId?: string; decisions: boolean; openSource: (id?: string, fragment?: string) => void; openDecisions: () => void;
+}) {
   const [sources, setSources] = useState<Source[] | null>(null);
   const [problem, setProblem] = useState('');
   const [refresh, setRefresh] = useState(0);
   const [uploading, setUploading] = useState(false);
+  const [demoUploading, setDemoUploading] = useState(false);
+  const [materialProblem, setMaterialProblem] = useState('');
+  const transcriptAdded = sources?.some((item) => item.name === '07-transcript.txt');
+  const draftAdded = sources?.some((item) => item.name === '08-draft.txt');
 
   useEffect(() => {
     const controller = new AbortController();
@@ -225,19 +271,45 @@ function Workspace({ project, sourceId, openSource }: { project: Project; source
     setRefresh((stamp) => stamp + 1);
   }
 
+  async function addMaterial(kind: 'transcript' | 'minutes_draft') {
+    if (demoUploading) return;
+    setDemoUploading(true);
+    setMaterialProblem('');
+    try {
+      const material = await addDemoMaterial(project.id, kind);
+      setSources((items) => [material, ...(items ?? []).filter((item) => item.id !== material.id)]);
+      if (!decisions) openSource(material.id);
+      setRefresh((stamp) => stamp + 1);
+    } catch (failure) { setMaterialProblem(formatError(failure)); }
+    finally { setDemoUploading(false); }
+  }
+
   return <div className="page workspace">
     <div className="page-heading">
       <div><h1>{project.title}</h1><p>Источники и проверяемые выводы по проекту</p></div>
       {!!sources?.length && <button className="button primary" onClick={() => setUploading(true)}><Plus size={19} />Добавить источник</button>}
     </div>
+    <nav className="workspace-tabs" aria-label="Разделы проекта">
+      <button className={!decisions ? 'active' : ''} onClick={() => openSource()} aria-current={!decisions ? 'page' : undefined}><FileText size={17} />Источники</button>
+      <button className={decisions ? 'active' : ''} onClick={openDecisions} aria-current={decisions ? 'page' : undefined}><History size={17} />Решения</button>
+    </nav>
+    {project.demo_package && sources && <section className="demo-materials" aria-label="Учебные материалы">
+      <div><strong>Материалы демо</strong><small>{sources.filter((item) => item.status === 'complete').length} из {sources.length} источников обработано</small></div>
+      <div className="demo-actions">
+        <button className="button secondary" disabled={demoUploading || transcriptAdded} onClick={() => addMaterial('transcript')}>{transcriptAdded ? <Check size={16} /> : <Plus size={16} />}{transcriptAdded ? 'Расшифровка добавлена' : 'Добавить новую расшифровку'}</button>
+        <button className="button secondary" disabled={demoUploading || draftAdded} onClick={() => addMaterial('minutes_draft')}>{draftAdded ? <Check size={16} /> : <Plus size={16} />}{draftAdded ? 'Черновик добавлен' : 'Добавить контрольный черновик'}</button>
+      </div>
+    </section>}
+    {materialProblem && <Alert>{materialProblem}</Alert>}
     {problem && <Alert>{problem} <button className="text-button" onClick={() => setRefresh((stamp) => stamp + 1)}>Повторить</button></Alert>}
-    {!problem && !sources && <div className="loading" role="status"><LoaderCircle className="spin" size={20} />Загружаем источники…</div>}
-    {sources && sources.length === 0 && !sourceId && <section className="first-upload"><div className="section-intro"><span className="tile-icon"><ScanText size={21} /></span><div><h2>Добавьте первый источник</h2><p>Например, текст встречи, протокол или рабочую заметку.</p></div></div><UploadForm projectId={project.id} onUploaded={uploaded} /></section>}
-    {sources && (sources.length > 0 || sourceId) && <div className="workspace-grid">
+    {decisions && <Decisions key={refresh} projectId={project.id} onSource={openSource} />}
+    {!decisions && !problem && !sources && <div className="loading" role="status"><LoaderCircle className="spin" size={20} />Загружаем источники…</div>}
+    {!decisions && sources && sources.length === 0 && !sourceId && <section className="first-upload"><div className="section-intro"><span className="tile-icon"><ScanText size={21} /></span><div><h2>Добавьте первый источник</h2><p>Например, текст встречи, протокол или рабочую заметку.</p></div></div><UploadForm projectId={project.id} onUploaded={uploaded} /></section>}
+    {!decisions && sources && (sources.length > 0 || sourceId) && <div className="workspace-grid">
       <section className="source-library" aria-label="Источники">
         <div className="library-title"><h2>Источники</h2><span>{sources.length}</span></div>
         {sources.map((item) => <button key={item.id} className={`source-row ${item.id === sourceId ? 'selected' : ''}`} onClick={() => openSource(item.id)} aria-current={item.id === sourceId ? 'page' : undefined}>
-          <FileText size={20} /><span className="source-label"><strong title={item.name}>{item.name}</strong><span>{dateLabel(item.created_at)}</span></span><Chip status={item.status} />
+          <FileText size={20} /><span className="source-label"><strong title={item.name}>{item.name}</strong><span>{SOURCE_KINDS[item.kind]} · {dateLabel(item.meeting_date ?? item.created_at)}</span></span><Chip status={item.status} />
         </button>)}
       </section>
       {sourceId ? <SourcePanel key={sourceId} projectId={project.id} sourceId={sourceId} /> : <div className="panel panel-empty"><span className="tile-icon"><ClipboardList size={23} /></span><h2>Выберите источник</h2><p>Откройте его, чтобы посмотреть выводы и цитаты.</p></div>}

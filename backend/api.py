@@ -1,17 +1,22 @@
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
+from functools import lru_cache
 import hashlib
+from pathlib import PurePosixPath
 import secrets
-from typing import Annotated
-from uuid import UUID
+from typing import Annotated, Literal
+from uuid import UUID, uuid5
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
+from demo.load_package import DemoPackage, load_demo_package
+
 from . import config
 from .db import AnalysisJob, Document, GuestSession, Project, SessionFactory
-from .schemas import DocumentDetail, DocumentView, ProjectCreate, ProjectView
+from .history import HISTORY_KINDS, history_view, queue_history, source_date
+from .schemas import DecisionHistoryView, DocumentDetail, DocumentView, ProjectCreate, ProjectView, SourceKind
 
 app = FastAPI(title="Meeting Intelligence")
 
@@ -57,11 +62,17 @@ def owned_project(db: Session, owner: GuestSession, project_id: UUID) -> Project
 
 
 def project_view(project: Project) -> ProjectView:
-    return ProjectView(id=project.id, title=project.title, created_at=project.created_at)
+    return ProjectView(
+        id=project.id, title=project.title, created_at=project.created_at,
+        demo_package=project.demo_package, demo_version=project.demo_version,
+    )
 
 
 def document_view(document: Document, job: AnalysisJob) -> DocumentView:
-    return DocumentView(id=document.id, name=document.name, created_at=document.created_at, status=job.status)
+    return DocumentView(
+        id=document.id, name=document.name, created_at=document.created_at, status=job.status,
+        kind=document.kind, meeting_date=document.meeting_date,
+    )
 
 
 @app.middleware("http")
@@ -102,19 +113,78 @@ def list_projects(request: Request, response: Response, db: Database):
     return [project_view(project) for project in projects]
 
 
+def check_project_quota(db: Session, guest: GuestSession) -> None:
+    count = db.scalar(select(func.count()).select_from(Project).where(Project.owner_id == guest.id))
+    if count >= config.MAX_PROJECTS:
+        raise HTTPException(429, "Достигнут лимит проектов в сеансе.")
+
+
 @app.post("/api/projects", response_model=ProjectView, status_code=201)
 def create_project(body: ProjectCreate, db: Database, guest: Guest):
     title = body.title.strip()
     if not title:
         raise HTTPException(422, "Введите название проекта.")
     db.execute(select(GuestSession.id).where(GuestSession.id == guest.id).with_for_update())
-    count = db.scalar(select(func.count()).select_from(Project).where(Project.owner_id == guest.id))
-    if count >= config.MAX_PROJECTS:
-        raise HTTPException(429, "Достигнут лимит проектов в сеансе.")
+    check_project_quota(db, guest)
     project = Project(owner_id=guest.id, title=title)
     db.add(project)
     db.commit()
     return project_view(project)
+
+
+@lru_cache(maxsize=1)
+def demo_package() -> DemoPackage:
+    return load_demo_package()
+
+
+@app.post("/api/projects/demo", response_model=ProjectView, status_code=201)
+def create_demo(db: Database, guest: Guest, request_key: Annotated[UUID, Header(alias="Idempotency-Key")]):
+    db.execute(select(GuestSession.id).where(GuestSession.id == guest.id).with_for_update())
+    existing = db.scalar(select(Project).where(Project.owner_id == guest.id, Project.demo_request_key == request_key))
+    if existing:
+        return project_view(existing)
+    check_project_quota(db, guest)
+    package = demo_package()
+    db.execute(select(func.pg_advisory_xact_lock(3701692)))
+    includes_history = any(entry.kind in HISTORY_KINDS for entry in package.seed)
+    if len(package.seed) > config.MAX_DOCUMENTS_PER_PROJECT:
+        raise HTTPException(503, "Демокомплект превышает лимит источников в проекте.")
+    check_analysis_quota(db, guest.id, len(package.seed) + int(includes_history))
+    project = Project(
+        owner_id=guest.id, title=package.title, demo_package=package.package_id, demo_version=package.version,
+        demo_request_key=request_key, timezone=package.timezone, stale_after_days=package.stale_after_days,
+    )
+    db.add(project)
+    db.flush()
+    for entry in package.seed:
+        enqueue_document(
+            db, project, uuid5(project.id, entry.path), PurePosixPath(entry.path).name,
+            entry.content, entry.kind, entry.meeting_date or source_date(entry.content),
+        )
+    if includes_history:
+        queue_history(db, project)
+    db.commit()
+    return project_view(project)
+
+
+@app.get("/api/projects/{project_id}/decisions", response_model=DecisionHistoryView)
+def read_history(project_id: UUID, db: Database, guest: Guest):
+    return history_view(db, owned_project(db, guest, project_id))
+
+
+@app.post("/api/projects/{project_id}/demo-materials/{kind}", response_model=DocumentView, status_code=202)
+def add_demo_material(project_id: UUID, kind: Literal["transcript", "minutes_draft"], db: Database, guest: Guest):
+    project = owned_project(db, guest, project_id)
+    package = demo_package()
+    if (project.demo_package, project.demo_version) != (package.package_id, package.version):
+        raise HTTPException(404, "Учебный материал недоступен для этого проекта.")
+    entry = next((entry for entry in package.manual_upload if entry.kind == kind), None)
+    if not entry:
+        raise HTTPException(404, "Учебный материал не найден.")
+    return store_upload(
+        db, project, uuid5(project.id, entry.path), PurePosixPath(entry.path).name,
+        entry.content, entry.kind, entry.meeting_date,
+    )
 
 
 @app.get("/api/projects/{project_id}/documents", response_model=list[DocumentView])
@@ -126,30 +196,52 @@ def list_documents(project_id: UUID, db: Database, guest: Guest):
     return [document_view(document, job) for document, job in rows]
 
 
-def store_upload(db: Session, project: Project, upload_key: UUID, name: str, content: str) -> DocumentView:
+def check_analysis_quota(db: Session, owner: UUID, added: int) -> None:
+    recent = select(func.count()).select_from(AnalysisJob).where(
+        AnalysisJob.created_at > datetime.now(UTC) - timedelta(hours=1),
+    )
+    owner_recent = recent.outerjoin(Document, Document.id == AnalysisJob.document_id).join(
+        Project, Project.id == func.coalesce(AnalysisJob.project_id, Document.project_id),
+    ).where(
+        Project.owner_id == owner,
+    )
+    if db.scalar(recent) + added > config.HOURLY_ANALYSES or db.scalar(owner_recent) + added > config.HOURLY_ANALYSES_PER_SESSION:
+        raise HTTPException(429, "Достигнут часовой лимит анализа. Попробуйте позже.")
+
+
+def enqueue_document(
+    db: Session, project: Project, upload_key: UUID, name: str, content: str, kind: str, meeting_date: date | None,
+) -> tuple[Document, AnalysisJob]:
+    document = Document(project_id=project.id, upload_key=upload_key, name=name, content=content, kind=kind, meeting_date=meeting_date)
+    db.add(document)
+    db.flush()
+    job = AnalysisJob(document_id=document.id)
+    db.add(job)
+    return document, job
+
+
+def store_upload(
+    db: Session, project: Project, upload_key: UUID, name: str, content: str,
+    kind: str = "note", meeting_date: date | None = None,
+) -> DocumentView:
     # One lock covers quota checks and idempotent writes across concurrent API instances.
     db.execute(select(func.pg_advisory_xact_lock(3701692)))
     existing = db.execute(select(Document, AnalysisJob).join(AnalysisJob).where(
         Document.project_id == project.id, Document.upload_key == upload_key,
     )).first()
     if existing:
-        if existing.Document.name != name or existing.Document.content != content:
+        saved = existing.Document
+        if (saved.name, saved.content, saved.kind, saved.meeting_date) != (name, content, kind, meeting_date):
             raise HTTPException(409, "Этот запрос уже использован для другого файла.")
         return document_view(*existing)
     document_count = db.scalar(select(func.count()).select_from(Document).where(Document.project_id == project.id))
     if document_count >= config.MAX_DOCUMENTS_PER_PROJECT:
         raise HTTPException(429, "Достигнут лимит источников в проекте.")
-    recent = select(func.count()).select_from(Document).where(
-        Document.created_at > datetime.now(UTC) - timedelta(hours=1),
-    )
-    owner_recent = recent.join(Project).where(Project.owner_id == project.owner_id)
-    if db.scalar(recent) >= config.HOURLY_ANALYSES or db.scalar(owner_recent) >= config.HOURLY_ANALYSES_PER_SESSION:
-        raise HTTPException(429, "Достигнут часовой лимит анализа. Попробуйте позже.")
-    document = Document(project_id=project.id, upload_key=upload_key, name=name, content=content)
-    db.add(document)
-    db.flush()
-    job = AnalysisJob(document_id=document.id)
-    db.add(job)
+    includes_history = kind in HISTORY_KINDS
+    check_analysis_quota(db, project.owner_id, 1 + int(includes_history))
+    document, job = enqueue_document(db, project, upload_key, name, content, kind, meeting_date)
+    if includes_history:
+        queue_history(db, project)
     db.commit()
     return document_view(document, job)
 
@@ -159,6 +251,8 @@ async def upload(
     project_id: UUID, request: Request, db: Database, guest: Guest,
     name: Annotated[str, Query(min_length=5, max_length=180)],
     upload_key: Annotated[UUID, Header(alias="Idempotency-Key")],
+    kind: SourceKind = "note",
+    meeting_date: date | None = None,
 ):
     project = await run_in_threadpool(owned_project, db, guest, project_id)
     if not name.lower().endswith(".txt") or not name.isprintable() or "/" in name or "\\" in name:
@@ -176,7 +270,7 @@ async def upload(
         raise HTTPException(422, "В файле должен быть текст.")
     if len(content.split("\n")) > config.MAX_LINES:
         raise HTTPException(413, "В источнике должно быть не больше 400 строк.")
-    return await run_in_threadpool(store_upload, db, project, upload_key, name, content)
+    return await run_in_threadpool(store_upload, db, project, upload_key, name, content, kind, meeting_date or source_date(content))
 
 
 @app.get("/api/projects/{project_id}/documents/{document_id}", response_model=DocumentDetail)

@@ -1,3 +1,4 @@
+from datetime import date as calendar_date
 from datetime import datetime
 from typing import Literal
 from uuid import UUID
@@ -6,6 +7,8 @@ from pydantic import BaseModel, Field, StrictInt
 
 Status = Literal["queued", "running", "complete", "failed"]
 FindingKind = Literal["decision", "action", "question", "fact"]
+SourceKind = Literal["note", "minutes", "transcript", "decision", "correspondence", "task_register", "minutes_draft"]
+DecisionStatus = Literal["confirmed", "proposed", "disputed"]
 
 
 class ProjectCreate(BaseModel):
@@ -16,6 +19,8 @@ class ProjectView(BaseModel):
     id: UUID
     title: str
     created_at: datetime
+    demo_package: str | None = None
+    demo_version: str | None = None
 
 
 class FindingDraft(BaseModel):
@@ -42,6 +47,8 @@ class DocumentView(BaseModel):
     name: str
     created_at: datetime
     status: Status
+    kind: SourceKind = "note"
+    meeting_date: calendar_date | None = None
 
 
 class DocumentDetail(DocumentView):
@@ -51,3 +58,36 @@ class DocumentDetail(DocumentView):
     failure: str | None
     result: AnalysisResult | None
     finished_at: datetime | None
+
+
+class DecisionEvidence(BaseModel):
+    document_id: UUID
+    document_name: str
+    line_from: int
+    line_to: int
+    quote: str
+
+
+class DecisionEvent(BaseModel):
+    statement: str
+    status: DecisionStatus
+    date: calendar_date | None = None
+    people: list[str]
+    evidence: DecisionEvidence
+
+
+class DecisionTopic(BaseModel):
+    title: str
+    current: DecisionEvent | None = None
+    events: list[DecisionEvent]
+
+
+class DecisionHistory(BaseModel):
+    topics: list[DecisionTopic]
+    partial: bool = False
+
+
+class DecisionHistoryView(BaseModel):
+    status: Status | Literal["idle"]
+    history: DecisionHistory | None = None
+    from_previous_snapshot: bool = False

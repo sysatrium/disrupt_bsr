@@ -189,3 +189,45 @@ button svg, a svg { flex: none; }
   .landing-empty { padding: 32px 16px; }
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { scroll-behavior: auto !important; transition-duration: 0s !important; } .spin { animation: none; } }
+
+.demo-callout { display: flex; flex-wrap: wrap; align-items: center; gap: 13px; margin-bottom: 16px; background: #f4f0ff; border-color: #e0d8f6; }
+.demo-callout > div { flex: 1 1 220px; }
+.demo-callout h2, .decision-heading h2 { font: 800 20px/1.2 var(--title-font); }
+.demo-callout p, .decision-heading p { color: var(--muted); font-size: 13px; margin-top: 4px; }
+.workspace-tabs { display: flex; flex-wrap: wrap; gap: 6px; border-bottom: 1px solid var(--border); margin: -7px 0 15px; }
+.workspace-tabs button { display: flex; align-items: center; gap: 7px; color: var(--muted); padding: 10px 13px; border-bottom: 2px solid transparent; font-size: 13px; font-weight: 690; }
+.workspace-tabs button:hover, .workspace-tabs button.active { color: #4a37be; }
+.workspace-tabs button.active { border-bottom-color: #7259df; }
+.demo-materials { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; justify-content: space-between; padding: 12px 14px; margin-bottom: 15px; border: 1px solid #e6dff6; border-radius: 12px; background: #fbf8ff; }
+.demo-materials strong, .demo-materials small { display: block; }
+.demo-materials strong { font-size: 13px; }
+.demo-materials small { color: var(--muted); font-size: 12px; margin-top: 3px; }
+.demo-actions { display: flex; flex-wrap: wrap; gap: 7px; }
+.demo-actions .button { min-height: 36px; font-size: 12px; }
+.upload-metadata { color: var(--muted); font-size: 12px; }
+.upload-metadata summary { cursor: pointer; font-weight: 650; color: #514078; }
+.upload-metadata > div { display: flex; flex-wrap: wrap; gap: 10px; padding-top: 9px; }
+.upload-metadata label { display: grid; gap: 4px; }
+.upload-metadata :is(select, input) { min-height: 37px; border-radius: 7px; border: 1px solid var(--border); padding: 4px 8px; color: var(--ink); background: white; }
+.decision-workspace { display: grid; gap: 12px; }
+.decision-heading { display: flex; gap: 11px; align-items: center; }
+.decision-notice { display: flex; gap: 8px; align-items: center; color: #554975; background: #f4efff; border-radius: 9px; padding: 10px; font-size: 13px; }
+.decision-empty { color: var(--muted); font-size: 13px; }
+.decision-topic h3 { font: 800 18px/1.25 var(--title-font); margin: 0 0 11px; }
+.decision-topic h4 { font: 800 14px/1.25 var(--title-font); margin: 17px 0 10px; }
+.decision-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 245px), 1fr)); gap: 9px; }
+.decision-card { min-width: 0; border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; background: #fff; }
+.decision-card.active-decision { border-color: #cee3d7; background: #f2faf5; }
+.decision-summary .decision-card.disputed { border-color: #f0dfc0; background: #fffcf4; }
+.decision-card-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; color: var(--muted); font-size: 11px; }
+.decision-status { display: inline-flex; gap: 4px; align-items: center; padding: 3px 7px; border-radius: 6px; font-size: 11px; font-weight: 720; }
+.decision-status.confirmed { color: #225840; background: #dfefe5; }
+.decision-status.proposed { color: #4c388b; background: #eee8ff; }
+.decision-status.disputed { color: #775419; background: #faecd2; }
+.decision-statement { font-size: 14px; font-weight: 710; line-height: 1.5; margin-top: 6px; overflow-wrap: anywhere; }
+.decision-people { color: var(--muted); font-size: 12px; margin-top: 4px; }
+.decision-card blockquote { color: #5a536d; padding-left: 8px; border-left: 2px solid #ddd4f7; margin: 7px 0 5px; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.decision-source { font-size: 12px; overflow-wrap: anywhere; }
+.decision-timeline { display: grid; gap: 7px; padding-left: 14px; border-left: 2px solid #dfd6f7; }
+.decision-timeline > li { position: relative; }
+.decision-timeline > li::before { content: ''; position: absolute; left: -19px; top: 16px; width: 7px; height: 7px; border-radius: 50%; background: #8670dd; }
