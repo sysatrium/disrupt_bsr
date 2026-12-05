@@ -282,6 +282,10 @@ def list_documents(project_id: UUID, db: Database, guest: Guest):
 
 
 def check_analysis_quota(db: Session, owner: UUID, added: int) -> None:
+    global_limit = config.HOURLY_ANALYSES
+    session_limit = config.HOURLY_ANALYSES_PER_SESSION
+    if not (global_limit or session_limit):
+        return
     recent = select(func.count()).select_from(AnalysisJob).where(
         AnalysisJob.created_at > datetime.now(UTC) - timedelta(hours=1),
     )
@@ -290,7 +294,9 @@ def check_analysis_quota(db: Session, owner: UUID, added: int) -> None:
     ).where(
         Project.owner_id == owner,
     )
-    if db.scalar(recent) + added > config.HOURLY_ANALYSES or db.scalar(owner_recent) + added > config.HOURLY_ANALYSES_PER_SESSION:
+    global_full = global_limit and db.scalar(recent) + added > global_limit
+    session_full = session_limit and db.scalar(owner_recent) + added > session_limit
+    if global_full or session_full:
         raise HTTPException(429, "Достигнут часовой лимит анализа. Попробуйте позже.")
 
 

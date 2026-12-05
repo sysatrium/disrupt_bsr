@@ -54,7 +54,8 @@ services:
       <<: *database-env
       COOKIE_SECURE: "true"
       HOURLY_SESSIONS: "100"
-      HOURLY_ANALYSES: "40"
+      HOURLY_ANALYSES: ${HOURLY_ANALYSES:-40}
+      HOURLY_ANALYSES_PER_SESSION: ${HOURLY_ANALYSES_PER_SESSION:-16}
     depends_on:
       migrate:
         condition: service_completed_successfully
