@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "package_id": "pilot-launch",
+  "version": "1.0.0",
+  "project": {
+    "title": "Запуск пилота",
+    "timezone": "Europe/Moscow",
+    "stale_after_days": 7
+  },
+  "seed": [
+    {"path": "documents/01-kickoff.txt", "kind": "minutes", "meeting_key": "M01", "meeting_date": "2026-11-02"},
+    {"path": "documents/02-regions.txt", "kind": "minutes", "meeting_key": "M02", "meeting_date": "2026-11-06"},
+    {"path": "documents/03-preparation.txt", "kind": "minutes", "meeting_key": "M03", "meeting_date": "2026-11-12"},
+    {"path": "documents/04-committee.txt", "kind": "decision"},
+    {"path": "documents/05-correspondence.txt", "kind": "correspondence"},
+    {"path": "documents/06-tasks.csv", "kind": "task_register"}
+  ],
+  "manual_upload": [
+    {"path": "new-meeting/07-transcript.txt", "kind": "transcript", "meeting_key": "M04", "meeting_date": "2026-11-19"},
+    {"path": "new-meeting/08-draft.txt", "kind": "minutes_draft", "meeting_key": "M04", "meeting_date": "2026-11-19"}
+  ]
+}
