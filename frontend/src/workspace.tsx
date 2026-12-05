@@ -14,9 +14,25 @@ const KIND_TEXT: Record<Finding['kind'], string> = {
   action: 'Поручение', decision: 'Решение', question: 'Открытый вопрос', fact: 'Факт',
 };
 const SOURCE_KINDS: Record<SourceKind, string> = {
-  note: 'Заметка', minutes: 'Протокол', transcript: 'Расшифровка', decision: 'Решение',
+  note: 'Заметка', document: 'Документ', minutes: 'Протокол', transcript: 'Расшифровка', decision: 'Решение',
   correspondence: 'Переписка', task_register: 'Реестр задач', minutes_draft: 'Черновик протокола',
 };
+const UPLOAD_FORMATS: Record<string, { bytes: number; label: string }> = {
+  '.txt': { bytes: 32 * 1024, label: '32 КБ' },
+  '.md': { bytes: 128 * 1024, label: '128 КБ' },
+  '.csv': { bytes: 128 * 1024, label: '128 КБ' },
+  '.docx': { bytes: 5 * 1024 * 1024, label: '5 МБ' },
+  '.pptx': { bytes: 5 * 1024 * 1024, label: '5 МБ' },
+  '.xls': { bytes: 5 * 1024 * 1024, label: '5 МБ' },
+};
+
+function sourceExtension(name: string) {
+  return /\.[^.]+$/.exec(name.toLowerCase())?.[0] ?? '';
+}
+
+function defaultSourceKind(name: string): SourceKind {
+  return sourceExtension(name) === '.txt' ? 'note' : 'document';
+}
 const DEMO_TEXT = `Рабочая встреча по запуску пилота
 Дата: 19 ноября 2026 года
 
@@ -210,11 +226,19 @@ function UploadForm({ projectId, onUploaded }: { projectId: string; onUploaded: 
   function selectFile(file?: File) {
     if (!file || sending) return;
     setError('');
-    if (!file.name.toLowerCase().endsWith('.txt') || file.size > 32768 || !file.size) {
+    const extension = sourceExtension(file.name);
+    const format = UPLOAD_FORMATS[extension];
+    if (!format || !file.size) {
       setSelection(null);
-      setError('Выберите непустой файл .txt размером до 32 КБ.');
+      setError('Выберите непустой файл .txt, .md, .csv, .docx, .pptx или .xls.');
       return;
     }
+    if (file.size > format.bytes) {
+      setSelection(null);
+      setError(`Файл ${extension} должен быть не больше ${format.label}.`);
+      return;
+    }
+    if (!selection || kind === defaultSourceKind(selection.file.name)) setKind(defaultSourceKind(file.name));
     setSelection({ file, key: crypto.randomUUID() });
   }
 
@@ -229,12 +253,12 @@ function UploadForm({ projectId, onUploaded }: { projectId: string; onUploaded: 
   }
 
   return <form className="upload-form" onSubmit={submit}>
-    <input ref={input} type="file" accept=".txt,text/plain" className="sr-only" tabIndex={-1} aria-label="Файл источника" onChange={(event) => { selectFile(event.target.files?.[0]); event.target.value = ''; }} />
+    <input ref={input} type="file" accept={Object.keys(UPLOAD_FORMATS).join(',')} className="sr-only" tabIndex={-1} aria-label="Файл источника" onChange={(event) => { selectFile(event.target.files?.[0]); event.target.value = ''; }} />
     <div className={`drop-zone ${dragging ? 'dragging' : ''} ${selection ? 'chosen' : ''}`}
       onDragOver={(event) => { event.preventDefault(); if (!sending) setDragging(true); }}
       onDragLeave={() => setDragging(false)} onDrop={(event) => { event.preventDefault(); setDragging(false); if (event.dataTransfer.files.length > 1) { setError('Загружайте по одному файлу.'); return; } selectFile(event.dataTransfer.files[0]); }}>
       <div className="upload-icon">{selection ? <FileText size={24} /> : <Upload size={24} />}</div>
-      {selection ? <><strong className="selected-file" title={selection.file.name}>{selection.file.name}</strong><button type="button" className="text-button" onClick={() => input.current?.click()} disabled={sending}>Заменить файл</button></> : <><strong>Перетащите текстовый файл сюда</strong><button type="button" className="button secondary" onClick={() => input.current?.click()}>Выбрать файл</button><small>.txt · UTF-8 · до 32 КБ</small></>}
+      {selection ? <><strong className="selected-file" title={selection.file.name}>{selection.file.name}</strong><button type="button" className="text-button" onClick={() => input.current?.click()} disabled={sending}>Заменить файл</button></> : <><strong>Перетащите файл сюда</strong><button type="button" className="button secondary" onClick={() => input.current?.click()}>Выбрать файл</button><small>TXT, MD, CSV, DOCX, PPTX, XLS</small></>}
     </div>
     {selection && <div className="upload-metadata">
       <div>
@@ -395,11 +419,12 @@ function SourcePanel({ projectId, sourceId }: { projectId: string; sourceId: str
   if (problem) return <div className="panel"><Alert>{problem} <button className="text-button" onClick={() => setRetry((stamp) => stamp + 1)}>Повторить</button></Alert></div>;
   if (!source) return <div className="panel loading" role="status"><LoaderCircle className="spin" size={20} />Открываем источник…</div>;
   const isPending = source.status === 'queued' || source.status === 'running';
+  const extracted = ['.docx', '.pptx', '.xls'].includes(sourceExtension(source.name));
   return <section className="panel" aria-label="Источник и анализ">
     <div className="panel-header"><div className="panel-heading"><span className="tile-icon"><FileText size={20} /></span><div><h2>{source.name}</h2><p>Загружен {dateLabel(source.created_at)}</p></div></div><Chip status={source.status} /></div>
     <div className="view-switch" aria-label="Раздел источника">
       <button className={mode === 'result' ? 'active' : ''} aria-pressed={mode === 'result'} onClick={showResult}><Sparkles size={16} />Выводы</button>
-      <button className={mode === 'source' ? 'active' : ''} aria-pressed={mode === 'source'} onClick={() => setMode('source')}><FileText size={16} />Исходный текст</button>
+      <button className={mode === 'source' ? 'active' : ''} aria-pressed={mode === 'source'} onClick={() => setMode('source')}><FileText size={16} />{extracted ? 'Извлечённый текст' : 'Исходный текст'}</button>
     </div>
     {mode === 'source' ? <div className="source-reader">
       {evidence && <div className="reader-heading"><button className="text-button" onClick={showResult}><ArrowLeft size={16} />К выводам</button><span>{evidence.line_from === evidence.line_to ? `Строка ${evidence.line_from}` : `Строки ${evidence.line_from}–${evidence.line_to}`}</span></div>}

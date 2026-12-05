@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from .db import AnalysisJob, Document, Project
 from .schemas import DecisionHistoryView
 
-HISTORY_KINDS = {"note", "minutes", "transcript", "decision", "correspondence"}
+HISTORY_KINDS = {"note", "document", "minutes", "transcript", "decision", "correspondence"}
 REPEAT_KINDS = {"note", "minutes", "transcript"}
 MONTHS = dict(zip(
     ("января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"),

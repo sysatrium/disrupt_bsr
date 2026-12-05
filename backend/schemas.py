@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field, StrictInt
 
 Status = Literal["queued", "running", "complete", "failed"]
 FindingKind = Literal["decision", "action", "question", "fact"]
-SourceKind = Literal["note", "minutes", "transcript", "decision", "correspondence", "task_register", "minutes_draft"]
+SourceKind = Literal["note", "document", "minutes", "transcript", "decision", "correspondence", "task_register", "minutes_draft"]
 DecisionStatus = Literal["confirmed", "proposed", "disputed"]
 
 

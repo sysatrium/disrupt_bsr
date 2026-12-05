@@ -7,7 +7,7 @@ export interface Project {
 }
 
 export type Status = 'queued' | 'running' | 'complete' | 'failed';
-export type SourceKind = 'note' | 'minutes' | 'transcript' | 'decision' | 'correspondence' | 'task_register' | 'minutes_draft';
+export type SourceKind = 'note' | 'document' | 'minutes' | 'transcript' | 'decision' | 'correspondence' | 'task_register' | 'minutes_draft';
 
 export interface Source {
   id: string;
@@ -103,8 +103,9 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
   const response = await fetch(`/api${path}`, options);
   if (!response.ok) {
     const body = await response.json().catch(() => null);
-    if (response.status === 413) throw new Error('Файл должен быть не больше 32 КБ и 400 строк.');
-    throw new Error(typeof body?.detail === 'string' ? body.detail : 'Не удалось выполнить запрос. Попробуйте ещё раз.');
+    if (typeof body?.detail === 'string') throw new Error(body.detail);
+    if (response.status === 413) throw new Error('Файл слишком большой для загрузки.');
+    throw new Error('Не удалось выполнить запрос. Попробуйте ещё раз.');
   }
   return response.json();
 }

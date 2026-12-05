@@ -15,6 +15,7 @@ from demo.load_package import DemoPackage, load_demo_package
 
 from . import config
 from .db import AnalysisJob, Document, GuestSession, MinutesReview, Project, SessionFactory
+from .documents import SourceError, extract_text, source_extension, upload_limit
 from .history import HISTORY_KINDS, REPEAT_KINDS, history_view, queue_history, snapshot_ids, snapshot_jobs, source_date
 from .minutes import MinutesCreate, MinutesSummary, MinutesView, MinutesVote
 from .repeats import RepeatView
@@ -340,28 +341,30 @@ def store_upload(
 @app.post("/api/projects/{project_id}/documents", response_model=DocumentView, status_code=202)
 async def upload(
     project_id: UUID, request: Request, db: Database, guest: Guest,
-    name: Annotated[str, Query(min_length=5, max_length=180)],
+    name: Annotated[str, Query(min_length=4, max_length=180)],
     upload_key: Annotated[UUID, Header(alias="Idempotency-Key")],
-    kind: SourceKind = "note",
+    kind: SourceKind | None = None,
     meeting_date: date | None = None,
 ):
     project = await run_in_threadpool(owned_project, db, guest, project_id)
-    if not name.lower().endswith(".txt") or not name.isprintable() or "/" in name or "\\" in name:
-        raise HTTPException(415, "Выберите файл .txt с обычным именем.")
+    try:
+        extension = source_extension(name)
+    except SourceError as error:
+        raise HTTPException(error.status, str(error)) from error
+    limit, label = upload_limit(extension)
     body = bytearray()
     async for chunk in request.stream():
-        if len(body) + len(chunk) > config.MAX_UPLOAD_BYTES:
-            raise HTTPException(413, "Файл должен быть не больше 32 КБ.")
+        if len(body) + len(chunk) > limit:
+            raise HTTPException(413, f"Файл {extension} должен быть не больше {label}.")
         body.extend(chunk)
     try:
-        content = body.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
-    except UnicodeDecodeError as error:
-        raise HTTPException(415, "Сохраните файл в кодировке UTF-8.") from error
-    if not content.strip() or "\0" in content:
-        raise HTTPException(422, "В файле должен быть текст.")
-    if len(content.split("\n")) > config.MAX_LINES:
-        raise HTTPException(413, "В источнике должно быть не больше 400 строк.")
-    return await run_in_threadpool(store_upload, db, project, upload_key, name, content, kind, meeting_date or source_date(content))
+        content = await run_in_threadpool(extract_text, bytes(body), extension)
+    except SourceError as error:
+        raise HTTPException(error.status, str(error)) from error
+    source_kind = kind or ("note" if extension == ".txt" else "document")
+    return await run_in_threadpool(
+        store_upload, db, project, upload_key, name, content, source_kind, meeting_date or source_date(content),
+    )
 
 
 @app.get("/api/projects/{project_id}/documents/{document_id}", response_model=DocumentDetail)

@@ -7,7 +7,12 @@
         Content-Security-Policy "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'"
     }
     handle /api/* {
-        request_body {
+        @documentUpload path /api/projects/*/documents
+        @otherApi not path /api/projects/*/documents
+        request_body @documentUpload {
+            max_size 6MB
+        }
+        request_body @otherApi {
             max_size 40KB
         }
         reverse_proxy api:8000
