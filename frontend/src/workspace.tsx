@@ -1,0 +1,328 @@
+import * as Dialog from '@radix-ui/react-dialog';
+import { ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUpRight, AudioLines, Check, ChevronRight, CircleAlert, ClipboardList, FileText, Folder, FolderOpen, Layers3, LoaderCircle, Plus, ScanText, Sparkles, Upload, X } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import type { FormEvent, ReactNode } from 'react';
+import { createProject, getProjects, getSource, getSources, uploadSource } from './api';
+import type { Finding, Project, Source, SourceDetail, Status } from './api';
+
+const STATUS_TEXT: Record<Status, string> = {
+  queued: 'В очереди', running: 'Анализируется', complete: 'Готово', failed: 'Ошибка',
+};
+const KIND_TEXT: Record<Finding['kind'], string> = {
+  action: 'Поручение', decision: 'Решение', question: 'Открытый вопрос', fact: 'Факт',
+};
+const DEMO_TEXT = `Рабочая встреча по запуску пилота
+Дата: 19 ноября 2026 года
+
+Ирина: Согласовали первый этап пилота в Москве и Казани.
+Вера: Я подготовлю отчёт о тестовых заказах до 24 ноября.
+Денис: Предлагаю обсудить Самару после первых результатов. Решения по Самаре пока нет.
+Ирина: На пилот выделен бюджет 1 000 000 ₽ по решению БК-11.
+`;
+
+const dateFormat = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'long' });
+
+function dateLabel(date: string) {
+  return dateFormat.format(new Date(date));
+}
+
+function route() {
+  const [, resource, project, section, source] = window.location.pathname.split('/');
+  return { project: resource === 'projects' ? project : undefined, source: section === 'sources' ? source : undefined };
+}
+
+function routeTo(project?: string, source?: string) {
+  return project ? `/projects/${project}${source ? `/sources/${source}` : ''}` : '/';
+}
+
+function formatError(error: unknown) {
+  return error instanceof Error ? error.message : 'Произошла ошибка. Попробуйте ещё раз.';
+}
+
+function Alert({ children }: { children: ReactNode }) {
+  return <div className="alert" role="alert"><CircleAlert size={18} /><div>{children}</div></div>;
+}
+
+function Chip({ status }: { status: Status }) {
+  return <span className={`chip ${status}`}><span />{STATUS_TEXT[status]}</span>;
+}
+
+function Modal({ open, onOpen, title, description, children }: {
+  open: boolean; onOpen: (value: boolean) => void; title: string; description: string; children: ReactNode;
+}) {
+  return <Dialog.Root open={open} onOpenChange={onOpen}>
+    <Dialog.Portal>
+      <Dialog.Overlay className="dialog-overlay" />
+      <Dialog.Content className="dialog-content">
+        <Dialog.Title className="dialog-title">{title}</Dialog.Title>
+        <Dialog.Description className="dialog-description">{description}</Dialog.Description>
+        {children}
+        <Dialog.Close asChild><button className="icon-button dialog-close" aria-label="Закрыть"><X size={20} /></button></Dialog.Close>
+      </Dialog.Content>
+    </Dialog.Portal>
+  </Dialog.Root>;
+}
+
+function ProjectForm({ onCreated }: { onCreated: (project: Project) => void }) {
+  const [title, setTitle] = useState('');
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState('');
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (!title.trim() || sending) return;
+    setSending(true);
+    setError('');
+    try { onCreated(await createProject(title.trim())); }
+    catch (error) { setError(formatError(error)); setSending(false); }
+  }
+
+  return <form className="project-form" onSubmit={submit}>
+    <label htmlFor="project-title">Название</label>
+    <input id="project-title" autoComplete="off" maxLength={80} value={title} onChange={(event) => setTitle(event.target.value)} placeholder="Например, Запуск пилота" required />
+    {error && <Alert>{error}</Alert>}
+    <button className="button primary" disabled={!title.trim() || sending}>{sending && <LoaderCircle className="spin" size={17} />}Создать проект</button>
+  </form>;
+}
+
+export function App() {
+  const [page, setPage] = useState(route);
+  const [projects, setProjects] = useState<Project[] | null>(null);
+  const [problem, setProblem] = useState('');
+  const [retry, setRetry] = useState(0);
+  const [creating, setCreating] = useState(false);
+  const project = projects?.find((item) => item.id === page.project);
+
+  useEffect(() => {
+    const onPop = () => setPage(route());
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    getProjects(controller.signal).then(setProjects).catch((error) => {
+      if (!controller.signal.aborted) setProblem(formatError(error));
+    });
+    return () => controller.abort();
+  }, [retry]);
+
+  function navigate(projectId?: string, sourceId?: string) {
+    const target = routeTo(projectId, sourceId);
+    if (window.location.pathname !== target || window.location.hash) window.history.pushState(null, '', target);
+    setPage(route());
+  }
+
+  return <div className="app-shell">
+    <a href="#main" className="skip-link">К содержанию</a>
+    <aside className="sidebar">
+      <button className="brand" onClick={() => navigate()} aria-label="Meeting Intelligence, все проекты">
+        <span className="brand-mark"><AudioLines size={22} strokeWidth={2.2} /></span>
+        <span>Meeting<br />Intelligence</span>
+      </button>
+      <nav className="project-nav" aria-label="Проекты">
+        <div className="nav-header"><span>Проекты</span><button className="icon-button sidebar-add" aria-label="Новый проект" onClick={() => setCreating(true)} disabled={!projects}><Plus size={19} /></button></div>
+        <button className={`nav-item ${!page.project ? 'current' : ''}`} onClick={() => navigate()} aria-current={!page.project ? 'page' : undefined}><Layers3 size={17} />Все проекты</button>
+        {(projects ?? []).map((item) => <button key={item.id} className={`nav-item ${project?.id === item.id ? 'current' : ''}`} onClick={() => navigate(item.id)} aria-current={project?.id === item.id ? 'page' : undefined}><Folder size={17} /><span title={item.title}>{item.title}</span></button>)}
+      </nav>
+      <div className="sidebar-footer"><div className="avatar">Г</div><div><strong>Гостевой доступ</strong><small>Проекты в этом браузере</small></div></div>
+    </aside>
+    <main id="main" className="main-shell" tabIndex={-1}>
+      <header className="topbar">
+        <button onClick={() => navigate()}>Проекты</button>
+        {project && <><ChevronRight size={14} /><span aria-current="page">{project.title}</span></>}
+        <span className="topbar-caption"><span />Рабочее пространство</span>
+      </header>
+      {problem && <div className="page"><Alert>{problem} <button className="text-button" onClick={() => { setProblem(''); setRetry((value) => value + 1); }}>Повторить</button></Alert></div>}
+      {!problem && !projects && <div className="page loading" role="status"><LoaderCircle className="spin" size={20} />Загружаем проекты…</div>}
+      {projects && page.project && !project && <div className="page"><Alert>Этот проект недоступен в текущем сеансе. <button className="text-button" onClick={() => navigate()}>К проектам</button></Alert></div>}
+      {projects && !page.project && <div className="page">
+        <div className="page-heading"><div><h1>Проекты</h1><p>Загружайте рабочие документы и проверяйте выводы по источникам.</p></div><button className="button primary" onClick={() => setCreating(true)}><Plus size={19} />Новый проект</button></div>
+        {projects.length === 0 ? <div className="landing-empty">
+          <div className="empty-illustration" aria-hidden="true"><div className="illustration-back"><FileText size={28} /></div><div className="illustration-front"><FolderOpen size={36} /></div><Sparkles className="illustration-spark" size={24} /></div>
+          <h2>Начните с первого проекта</h2><p>У каждого проекта будут свои документы и результаты анализа.</p><button className="button primary" onClick={() => setCreating(true)}>Создать проект<ArrowRight size={17} /></button>
+        </div> : <div className="projects-grid">{projects.map((item) => <button className="project-card" key={item.id} onClick={() => navigate(item.id)}><span className="tile-icon"><FolderOpen size={22} /></span><span className="project-card-label"><strong>{item.title}</strong><small>Создан {dateLabel(item.created_at)}</small></span><ArrowUpRight size={18} className="project-arrow" /></button>)}</div>}
+      </div>}
+      {project && <Workspace key={project.id} project={project} sourceId={page.source} openSource={(source) => navigate(project.id, source)} />}
+    </main>
+    <Modal open={creating} onOpen={setCreating} title="Новый проект" description="Документы и результаты будут храниться в этом проекте.">
+      {creating && <ProjectForm onCreated={(created) => { setProjects((current) => [created, ...(current ?? [])]); setCreating(false); navigate(created.id); }} />}
+    </Modal>
+  </div>;
+}
+
+function UploadForm({ projectId, onUploaded }: { projectId: string; onUploaded: (source: Source) => void }) {
+  const input = useRef<HTMLInputElement>(null);
+  const [selection, setSelection] = useState<{ file: File; key: string } | null>(null);
+  const [error, setError] = useState('');
+  const [dragging, setDragging] = useState(false);
+  const [sending, setSending] = useState(false);
+
+  function selectFile(file?: File) {
+    if (!file || sending) return;
+    setError('');
+    if (!file.name.toLowerCase().endsWith('.txt') || file.size > 32768 || !file.size) {
+      setSelection(null);
+      setError('Выберите непустой файл .txt размером до 32 КБ.');
+      return;
+    }
+    setSelection({ file, key: crypto.randomUUID() });
+  }
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (!selection || sending) return;
+    setSending(true);
+    setError('');
+    try { onUploaded(await uploadSource(projectId, selection.file, selection.key)); }
+    catch (error) { setError(formatError(error)); }
+    finally { setSending(false); }
+  }
+
+  return <form className="upload-form" onSubmit={submit}>
+    <input ref={input} type="file" accept=".txt,text/plain" className="sr-only" tabIndex={-1} aria-label="Файл источника" onChange={(event) => { selectFile(event.target.files?.[0]); event.target.value = ''; }} />
+    <div className={`drop-zone ${dragging ? 'dragging' : ''} ${selection ? 'chosen' : ''}`}
+      onDragOver={(event) => { event.preventDefault(); if (!sending) setDragging(true); }}
+      onDragLeave={() => setDragging(false)} onDrop={(event) => { event.preventDefault(); setDragging(false); if (event.dataTransfer.files.length > 1) { setError('Загружайте по одному файлу.'); return; } selectFile(event.dataTransfer.files[0]); }}>
+      <div className="upload-icon">{selection ? <FileText size={24} /> : <Upload size={24} />}</div>
+      {selection ? <><strong className="selected-file" title={selection.file.name}>{selection.file.name}</strong><button type="button" className="text-button" onClick={() => input.current?.click()} disabled={sending}>Заменить файл</button></> : <><strong>Перетащите текстовый файл сюда</strong><button type="button" className="button secondary" onClick={() => input.current?.click()}>Выбрать файл</button><small>.txt · UTF-8 · до 32 КБ</small></>}
+    </div>
+    {error && <Alert>{error}</Alert>}
+    <div className="upload-controls">
+      <button type="button" className="text-button" disabled={sending} onClick={() => selectFile(new File([DEMO_TEXT], 'Встреча по запуску пилота.txt', { type: 'text/plain' }))}><ArrowDownToLine size={16} />Взять учебный файл</button>
+      {selection && <button className="button primary" disabled={sending}>{sending ? <LoaderCircle size={17} className="spin" /> : <Sparkles size={17} />}Загрузить и проанализировать</button>}
+    </div>
+    <p className="upload-note">Текст обрабатывает DeepSeek. Для демо используйте учебные материалы.</p>
+  </form>;
+}
+
+function Workspace({ project, sourceId, openSource }: { project: Project; sourceId?: string; openSource: (id?: string) => void }) {
+  const [sources, setSources] = useState<Source[] | null>(null);
+  const [problem, setProblem] = useState('');
+  const [refresh, setRefresh] = useState(0);
+  const [uploading, setUploading] = useState(false);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    async function load() {
+      try {
+        const data = await getSources(project.id, controller.signal);
+        if (controller.signal.aborted) return;
+        setSources(data);
+        setProblem('');
+        if (data.some((item) => item.status === 'queued' || item.status === 'running')) timer = setTimeout(load, 1800);
+      } catch (error) { if (!controller.signal.aborted) setProblem(formatError(error)); }
+    }
+    void load();
+    return () => { controller.abort(); clearTimeout(timer); };
+  }, [project.id, refresh]);
+
+  function uploaded(source: Source) {
+    setSources((items) => [source, ...(items ?? []).filter((item) => item.id !== source.id)]);
+    setUploading(false);
+    openSource(source.id);
+    setRefresh((stamp) => stamp + 1);
+  }
+
+  return <div className="page workspace">
+    <div className="page-heading">
+      <div><h1>{project.title}</h1><p>Источники и проверяемые выводы по проекту</p></div>
+      {!!sources?.length && <button className="button primary" onClick={() => setUploading(true)}><Plus size={19} />Добавить источник</button>}
+    </div>
+    {problem && <Alert>{problem} <button className="text-button" onClick={() => setRefresh((stamp) => stamp + 1)}>Повторить</button></Alert>}
+    {!problem && !sources && <div className="loading" role="status"><LoaderCircle className="spin" size={20} />Загружаем источники…</div>}
+    {sources && sources.length === 0 && !sourceId && <section className="first-upload"><div className="section-intro"><span className="tile-icon"><ScanText size={21} /></span><div><h2>Добавьте первый источник</h2><p>Например, текст встречи, протокол или рабочую заметку.</p></div></div><UploadForm projectId={project.id} onUploaded={uploaded} /></section>}
+    {sources && (sources.length > 0 || sourceId) && <div className="workspace-grid">
+      <section className="source-library" aria-label="Источники">
+        <div className="library-title"><h2>Источники</h2><span>{sources.length}</span></div>
+        {sources.map((item) => <button key={item.id} className={`source-row ${item.id === sourceId ? 'selected' : ''}`} onClick={() => openSource(item.id)} aria-current={item.id === sourceId ? 'page' : undefined}>
+          <FileText size={20} /><span className="source-label"><strong title={item.name}>{item.name}</strong><span>{dateLabel(item.created_at)}</span></span><Chip status={item.status} />
+        </button>)}
+      </section>
+      {sourceId ? <SourcePanel key={sourceId} projectId={project.id} sourceId={sourceId} /> : <div className="panel panel-empty"><span className="tile-icon"><ClipboardList size={23} /></span><h2>Выберите источник</h2><p>Откройте его, чтобы посмотреть выводы и цитаты.</p></div>}
+    </div>}
+    <Modal open={uploading} onOpen={setUploading} title="Добавить источник" description={`Проект «${project.title}»`}>
+      {uploading && <UploadForm projectId={project.id} onUploaded={uploaded} />}
+    </Modal>
+  </div>;
+}
+
+function initialEvidence() {
+  const match = /^#L(\d+)(?:-L(\d+))?$/.exec(window.location.hash);
+  if (!match) return null;
+  return { line_from: Number(match[1]), line_to: Number(match[2] ?? match[1]) };
+}
+
+function SourcePanel({ projectId, sourceId }: { projectId: string; sourceId: string }) {
+  const [source, setSource] = useState<SourceDetail | null>(null);
+  const [problem, setProblem] = useState('');
+  const [retry, setRetry] = useState(0);
+  const [evidence, setEvidence] = useState(initialEvidence);
+  const [mode, setMode] = useState<'result' | 'source'>(() => initialEvidence() ? 'source' : 'result');
+  const activeLine = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    async function load() {
+      try {
+        const data = await getSource(projectId, sourceId, controller.signal);
+        if (controller.signal.aborted) return;
+        setSource(data);
+        setProblem('');
+        if (data.status === 'queued' || data.status === 'running') timer = setTimeout(load, 1400);
+      } catch (error) { if (!controller.signal.aborted) setProblem(formatError(error)); }
+    }
+    void load();
+    return () => { controller.abort(); clearTimeout(timer); };
+  }, [projectId, sourceId, retry]);
+
+  useEffect(() => {
+    const syncEvidence = () => { const range = initialEvidence(); setEvidence(range); setMode(range ? 'source' : 'result'); };
+    window.addEventListener('hashchange', syncEvidence);
+    return () => window.removeEventListener('hashchange', syncEvidence);
+  }, []);
+
+  useEffect(() => {
+    if (source && mode === 'source' && evidence) activeLine.current?.scrollIntoView({ block: 'nearest' });
+  }, [source, mode, evidence]);
+
+  function showResult() {
+    setEvidence(null);
+    setMode('result');
+    if (window.location.hash) window.history.replaceState(null, '', window.location.pathname);
+  }
+
+  if (problem) return <div className="panel"><Alert>{problem} <button className="text-button" onClick={() => setRetry((stamp) => stamp + 1)}>Повторить</button></Alert></div>;
+  if (!source) return <div className="panel loading" role="status"><LoaderCircle className="spin" size={20} />Открываем источник…</div>;
+  const isPending = source.status === 'queued' || source.status === 'running';
+  return <section className="panel" aria-label="Источник и анализ">
+    <div className="panel-header"><div className="panel-heading"><span className="tile-icon"><FileText size={20} /></span><div><h2>{source.name}</h2><p>Загружен {dateLabel(source.created_at)}</p></div></div><Chip status={source.status} /></div>
+    <div className="view-switch" aria-label="Раздел источника">
+      <button className={mode === 'result' ? 'active' : ''} aria-pressed={mode === 'result'} onClick={showResult}><Sparkles size={16} />Выводы</button>
+      <button className={mode === 'source' ? 'active' : ''} aria-pressed={mode === 'source'} onClick={() => setMode('source')}><FileText size={16} />Исходный текст</button>
+    </div>
+    {mode === 'source' ? <div className="source-reader">
+      {evidence && <div className="reader-heading"><button className="text-button" onClick={showResult}><ArrowLeft size={16} />К выводам</button><span>{evidence.line_from === evidence.line_to ? `Строка ${evidence.line_from}` : `Строки ${evidence.line_from}–${evidence.line_to}`}</span></div>}
+      <div className="source-lines" tabIndex={0} aria-label="Текст источника">{source.content.split('\n').map((line, index) => {
+        const number = index + 1;
+        const highlighted = evidence && number >= evidence.line_from && number <= evidence.line_to;
+        return <div key={number} id={`L${number}`} ref={number === evidence?.line_from ? activeLine : undefined} className={highlighted ? 'highlighted' : ''}><span aria-hidden="true">{number}</span><p>{line || '\u00a0'}</p></div>;
+      })}</div>
+    </div> : <div className="analysis" aria-live="polite">
+      {isPending && <div className="analysis-message" role="status"><LoaderCircle className="spin" size={25} /><div><h3>{source.status === 'queued' ? 'Источник в очереди' : 'Агент проверяет источник'}</h3><p>Статус обновится автоматически. Можно перейти в другой проект и вернуться позже.</p></div></div>}
+      {source.status === 'failed' && <Alert>{source.failure === 'rate_limit' ? 'DeepSeek временно ограничил запросы.' : 'Анализ не завершился.'} Исходный текст сохранён.</Alert>}
+      {source.status === 'complete' && <><div className="result-heading"><h3>Выводы по документу</h3><span><Check size={14} />{source.model ? 'Анализ DeepSeek' : 'Анализ завершён'}</span></div>
+        {source.result?.findings.length ? <div className="findings">{source.result.findings.map((item, index) => <article className="finding" key={`${item.line_from}-${index}`}>
+          <span className={`finding-kind ${item.kind}`}>{KIND_TEXT[item.kind]}</span><h4>{item.text}</h4>
+          <blockquote>{item.quote}</blockquote>
+          <a className="text-button evidence-link" href={`#L${item.line_from}-L${item.line_to}`} onClick={(event) => {
+            if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+            setEvidence(item); setMode('source');
+          }}>Открыть источник · {item.line_from === item.line_to ? `строка ${item.line_from}` : `строки ${item.line_from}–${item.line_to}`}<ArrowUpRight size={15} /></a>
+        </article>)}</div> : <p className="analysis-empty">В источнике не найдено выводов, которые можно подтвердить цитатами.</p>}
+      </>}
+    </div>}
+  </section>;
+}
