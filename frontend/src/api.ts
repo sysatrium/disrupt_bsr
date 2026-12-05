@@ -35,18 +35,68 @@ export interface SourceDetail extends Source {
   finished_at: string | null;
 }
 
+export interface Evidence {
+  document_id: string;
+  document_name: string;
+  line_from: number;
+  line_to: number;
+  quote: string;
+}
+
 export interface DecisionEvent {
   statement: string;
   status: 'confirmed' | 'proposed' | 'disputed';
   date: string | null;
   people: string[];
-  evidence: { document_id: string; document_name: string; line_from: number; line_to: number; quote: string };
+  evidence: Evidence;
 }
 
 export interface DecisionHistoryView {
   status: Status | 'idle';
   from_previous_snapshot: boolean;
   history: { partial: boolean; topics: { title: string; current: DecisionEvent | null; events: DecisionEvent[] }[] } | null;
+}
+
+export interface RepeatMention {
+  date: string | null;
+  evidence: Evidence;
+}
+
+export interface RepeatView {
+  run_id: string | null;
+  status: Status | 'idle';
+  outdated: boolean;
+  result: { partial: boolean; topics: {
+    question: string;
+    mentions: RepeatMention[];
+    answer: (RepeatMention & { answer: string }) | null;
+  }[] } | null;
+}
+
+export interface MinutesSummary {
+  id: string;
+  transcript_id: string;
+  draft_document_id: string | null;
+  created_at: string;
+}
+
+export type MinutesDecision = 'accepted' | 'rejected';
+
+export interface MinutesView extends MinutesSummary {
+  version: number;
+  draft: string[] | null;
+  generation: { id: string; status: Status } | null;
+  check: { id: string; status: Status | 'waiting' | 'skipped' };
+  generated: { lines: { text: string; evidence: Evidence }[] } | null;
+  changes: {
+    target_line: number | null;
+    original: string | null;
+    replacement: string;
+    kind: 'decision' | 'assignee' | 'deadline' | 'condition' | 'action' | 'other';
+    reason: string;
+    evidence: Evidence;
+  }[];
+  actions: { change_index: number; decision: MinutesDecision; version: number; created_at: string }[];
 }
 
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
@@ -79,6 +129,35 @@ export function addDemoMaterial(projectId: string, kind: 'transcript' | 'minutes
 
 export function getDecisionHistory(projectId: string, signal?: AbortSignal) {
   return request<DecisionHistoryView>(`/projects/${projectId}/decisions`, { signal });
+}
+
+export function getRepeats(projectId: string, signal?: AbortSignal) {
+  return request<RepeatView>(`/projects/${projectId}/repeats`, { signal });
+}
+
+export function startRepeats(projectId: string) {
+  return request<RepeatView>(`/projects/${projectId}/repeats`, { method: 'POST' });
+}
+
+export function getMinutesReviews(projectId: string, signal?: AbortSignal) {
+  return request<MinutesSummary[]>(`/projects/${projectId}/minutes`, { signal });
+}
+
+export function getMinutes(projectId: string, reviewId: string, signal?: AbortSignal) {
+  return request<MinutesView>(`/projects/${projectId}/minutes/${reviewId}`, { signal });
+}
+
+export function startMinutes(projectId: string, transcriptId: string, draftId?: string) {
+  return request<MinutesView>(`/projects/${projectId}/minutes`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ transcript_id: transcriptId, draft_document_id: draftId || null }),
+  });
+}
+
+export function voteMinutes(projectId: string, reviewId: string, index: number, decision: MinutesDecision, version: number) {
+  return request<MinutesView>(`/projects/${projectId}/minutes/${reviewId}/changes/${index}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ decision, version }),
+  });
 }
 
 function sourcePath(projectId: string, sourceId?: string) {

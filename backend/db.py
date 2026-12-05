@@ -50,14 +50,42 @@ class Document(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class MinutesReview(Base):
+    __tablename__ = "minutes_reviews"
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    project_id: Mapped[UUID] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    transcript_id: Mapped[UUID] = mapped_column(ForeignKey("documents.id", ondelete="CASCADE"))
+    draft_document_id: Mapped[UUID | None] = mapped_column(ForeignKey("documents.id", ondelete="CASCADE"))
+    version: Mapped[int] = mapped_column(default=0)
+    draft: Mapped[list[str] | None] = mapped_column(JSONB(none_as_null=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class MinutesAction(Base):
+    __tablename__ = "minutes_actions"
+
+    review_id: Mapped[UUID] = mapped_column(ForeignKey("minutes_reviews.id", ondelete="CASCADE"), primary_key=True)
+    change_index: Mapped[int] = mapped_column(primary_key=True)
+    decision: Mapped[str] = mapped_column(String(12))
+    version: Mapped[int]
+    revision: Mapped[list[str] | None] = mapped_column(JSONB(none_as_null=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class AnalysisJob(Base):
     __tablename__ = "analysis_jobs"
     __table_args__ = (
         Index("ix_analysis_jobs_queue", "status", "available_at"),
-        UniqueConstraint("project_id", "history_version", name="uq_analysis_history_version"),
+        UniqueConstraint("project_id", "step", "history_version", name="uq_analysis_snapshot_version"),
+        UniqueConstraint("review_id", "step", name="uq_analysis_minutes_step"),
         CheckConstraint(
-            "(document_id IS NOT NULL AND project_id IS NULL AND history_version IS NULL AND snapshot IS NULL) OR "
-            "(document_id IS NULL AND project_id IS NOT NULL AND history_version IS NOT NULL AND snapshot IS NOT NULL)",
+            "(step = 'source' AND document_id IS NOT NULL AND project_id IS NULL AND review_id IS NULL "
+            "AND history_version IS NULL AND snapshot IS NULL) OR "
+            "(step IN ('history', 'repeats') AND document_id IS NULL AND project_id IS NOT NULL AND review_id IS NULL "
+            "AND history_version IS NOT NULL AND snapshot IS NOT NULL) OR "
+            "(step IN ('minutes_generate', 'minutes_check') AND document_id IS NULL AND project_id IS NOT NULL "
+            "AND review_id IS NOT NULL AND history_version IS NULL AND snapshot IS NULL)",
             name="ck_analysis_job_target",
         ),
     )
@@ -65,6 +93,8 @@ class AnalysisJob(Base):
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
     document_id: Mapped[UUID | None] = mapped_column(ForeignKey("documents.id", ondelete="CASCADE"), unique=True)
     project_id: Mapped[UUID | None] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"))
+    review_id: Mapped[UUID | None] = mapped_column(ForeignKey("minutes_reviews.id", ondelete="CASCADE"))
+    step: Mapped[str] = mapped_column(String(20), server_default="source")
     history_version: Mapped[int | None]
     snapshot: Mapped[list[str] | None] = mapped_column(JSONB(none_as_null=True))
     status: Mapped[str] = mapped_column(String(16), default="queued")

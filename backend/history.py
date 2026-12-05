@@ -1,5 +1,6 @@
 from datetime import date
 import re
+from uuid import UUID
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -8,6 +9,7 @@ from .db import AnalysisJob, Document, Project
 from .schemas import DecisionHistoryView
 
 HISTORY_KINDS = {"note", "minutes", "transcript", "decision", "correspondence"}
+REPEAT_KINDS = {"note", "minutes", "transcript"}
 MONTHS = dict(zip(
     ("января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"),
     range(1, 13), strict=True,
@@ -32,20 +34,31 @@ def source_date(content: str) -> date | None:
     return None
 
 
+def snapshot_ids(db: Session, project_id: UUID, kinds: set[str]) -> list[str]:
+    return [str(item) for item in db.scalars(
+        select(Document.id).where(Document.project_id == project_id, Document.kind.in_(kinds))
+        .order_by(func.coalesce(Document.meeting_date, func.date(Document.created_at)), Document.created_at, Document.id)
+    )]
+
+
+def snapshot_jobs(project: Project, step: str):
+    return select(AnalysisJob).where(
+        AnalysisJob.project_id == project.id, AnalysisJob.step == step,
+    ).order_by(AnalysisJob.history_version.desc())
+
+
 def queue_history(db: Session, project: Project) -> None:
     """Capture immutable source IDs while the upload transaction holds its write lock."""
-    ids = list(db.scalars(
-        select(Document.id).where(Document.project_id == project.id, Document.kind.in_(HISTORY_KINDS))
-        .order_by(func.coalesce(Document.meeting_date, func.date(Document.created_at)), Document.created_at, Document.id)
-    ))
+    ids = snapshot_ids(db, project.id, HISTORY_KINDS)
     if not ids:
         return
-    version = db.scalar(select(func.max(AnalysisJob.history_version)).where(AnalysisJob.project_id == project.id)) or 0
-    db.add(AnalysisJob(project_id=project.id, history_version=version + 1, snapshot=[str(item) for item in ids]))
+    previous = db.scalar(snapshot_jobs(project, "history").limit(1))
+    version = previous.history_version + 1 if previous else 1
+    db.add(AnalysisJob(project_id=project.id, step="history", history_version=version, snapshot=ids))
 
 
 def history_view(db: Session, project: Project) -> DecisionHistoryView:
-    jobs = select(AnalysisJob).where(AnalysisJob.project_id == project.id).order_by(AnalysisJob.history_version.desc())
+    jobs = snapshot_jobs(project, "history")
     latest = db.scalar(jobs.limit(1))
     if not latest:
         return DecisionHistoryView(status="idle")

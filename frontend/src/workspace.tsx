@@ -1,10 +1,11 @@
 import * as Dialog from '@radix-ui/react-dialog';
-import { ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUpRight, AudioLines, Check, ChevronRight, CircleAlert, ClipboardList, FileText, Folder, FolderOpen, History, Layers3, LoaderCircle, Plus, ScanText, Sparkles, Upload, X } from 'lucide-react';
+import { ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUpRight, AudioLines, Check, ChevronRight, CircleAlert, ClipboardCheck, ClipboardList, FileText, Folder, FolderOpen, History, Layers3, ListRestart, LoaderCircle, Plus, ScanText, Sparkles, Upload, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { addDemoMaterial, createProject, getProjects, getSource, getSources, startDemo, uploadSource } from './api';
 import type { Finding, Project, Source, SourceDetail, SourceKind, Status } from './api';
 import { Decisions } from './decisions';
+import { Minutes, Repeats } from './meeting-review';
 
 const STATUS_TEXT: Record<Status, string> = {
   queued: 'В очереди', running: 'Анализируется', complete: 'Готово', failed: 'Ошибка',
@@ -32,15 +33,27 @@ function dateLabel(date: string) {
   return (date.length === 10 ? meetingDateFormat : dateFormat).format(new Date(date));
 }
 
+const WORKSPACE_TABS = [
+  { section: 'sources', label: 'Источники', icon: FileText },
+  { section: 'decisions', label: 'Решения', icon: History },
+  { section: 'repeats', label: 'Повторы', icon: ListRestart },
+  { section: 'minutes', label: 'Протокол', icon: ClipboardCheck },
+] as const;
+type WorkspaceSection = (typeof WORKSPACE_TABS)[number]['section'];
+
 function route() {
-  const [, resource, project, section, source] = window.location.pathname.split('/');
-  return { project: resource === 'projects' ? project : undefined, source: section === 'sources' ? source : undefined, decisions: section === 'decisions' };
+  const [, resource, project, section, item] = window.location.pathname.split('/');
+  const activeSection = WORKSPACE_TABS.find((tab) => tab.section === section)?.section ?? 'sources';
+  return {
+    project: resource === 'projects' ? project : undefined, section: activeSection,
+    source: activeSection === 'sources' ? item : undefined, review: activeSection === 'minutes' ? item : undefined,
+  };
 }
 
-function routeTo(project?: string, source?: string, decisions = false, fragment = '') {
+function routeTo(project?: string, section: WorkspaceSection = 'sources', item?: string, fragment = '') {
   if (!project) return '/';
-  if (decisions) return `/projects/${project}/decisions`;
-  return `/projects/${project}${source ? `/sources/${source}${fragment}` : ''}`;
+  if (section === 'sources' && !item) return `/projects/${project}`;
+  return `/projects/${project}/${section}${item ? `/${item}${fragment}` : ''}`;
 }
 
 function formatError(error: unknown) {
@@ -118,8 +131,8 @@ export function App() {
     return () => controller.abort();
   }, [retry]);
 
-  function navigate(projectId?: string, sourceId?: string, decisions = false, fragment = '') {
-    const target = routeTo(projectId, sourceId, decisions, fragment);
+  function navigate(projectId?: string, section?: WorkspaceSection, item?: string, fragment = '') {
+    const target = routeTo(projectId, section, item, fragment);
     if (window.location.pathname + window.location.hash !== target) window.history.pushState(null, '', target);
     setPage(route());
   }
@@ -174,8 +187,9 @@ export function App() {
           <h2>Начните с первого проекта</h2><p>У каждого проекта будут свои документы и результаты анализа.</p><button className="button primary" onClick={() => setCreating(true)}>Создать проект<ArrowRight size={17} /></button>
         </div> : <div className="projects-grid">{projects.map((item) => <button className="project-card" key={item.id} onClick={() => navigate(item.id)}><span className="tile-icon"><FolderOpen size={22} /></span><span className="project-card-label"><strong>{item.title}</strong><small>{item.demo_package ? `Демо · ${dateLabel(item.created_at)}` : `Создан ${dateLabel(item.created_at)}`}</small></span><ArrowUpRight size={18} className="project-arrow" /></button>)}</div>}
       </div>}
-      {project && <Workspace key={project.id} project={project} sourceId={page.source} decisions={page.decisions}
-        openSource={(source, fragment) => navigate(project.id, source, false, fragment)} openDecisions={() => navigate(project.id, undefined, true)} />}
+      {project && <Workspace key={project.id} project={project} sourceId={page.source} section={page.section} reviewId={page.review}
+        openSource={(source, fragment) => navigate(project.id, 'sources', source, fragment)}
+        openSection={(section, item) => navigate(project.id, section, item)} />}
     </main>
     <Modal open={creating} onOpen={setCreating} title="Новый проект" description="Документы и результаты будут храниться в этом проекте.">
       {creating && <ProjectForm onCreated={(created) => { setProjects((current) => [created, ...(current ?? [])]); setCreating(false); navigate(created.id); }} />}
@@ -236,8 +250,9 @@ function UploadForm({ projectId, onUploaded }: { projectId: string; onUploaded: 
   </form>;
 }
 
-function Workspace({ project, sourceId, decisions, openSource, openDecisions }: {
-  project: Project; sourceId?: string; decisions: boolean; openSource: (id?: string, fragment?: string) => void; openDecisions: () => void;
+function Workspace({ project, sourceId, section, reviewId, openSource, openSection }: {
+  project: Project; sourceId?: string; section: WorkspaceSection; reviewId?: string;
+  openSource: (id?: string, fragment?: string) => void; openSection: (section: WorkspaceSection, item?: string) => void;
 }) {
   const [sources, setSources] = useState<Source[] | null>(null);
   const [problem, setProblem] = useState('');
@@ -247,6 +262,7 @@ function Workspace({ project, sourceId, decisions, openSource, openDecisions }: 
   const [materialProblem, setMaterialProblem] = useState('');
   const transcriptAdded = sources?.some((item) => item.name === '07-transcript.txt');
   const draftAdded = sources?.some((item) => item.name === '08-draft.txt');
+  const showingSources = section === 'sources';
 
   useEffect(() => {
     const controller = new AbortController();
@@ -278,7 +294,7 @@ function Workspace({ project, sourceId, decisions, openSource, openDecisions }: 
     try {
       const material = await addDemoMaterial(project.id, kind);
       setSources((items) => [material, ...(items ?? []).filter((item) => item.id !== material.id)]);
-      if (!decisions) openSource(material.id);
+      if (showingSources) openSource(material.id);
       setRefresh((stamp) => stamp + 1);
     } catch (failure) { setMaterialProblem(formatError(failure)); }
     finally { setDemoUploading(false); }
@@ -287,11 +303,11 @@ function Workspace({ project, sourceId, decisions, openSource, openDecisions }: 
   return <div className="page workspace">
     <div className="page-heading">
       <div><h1>{project.title}</h1><p>Источники и проверяемые выводы по проекту</p></div>
-      {!!sources?.length && <button className="button primary" onClick={() => setUploading(true)}><Plus size={19} />Добавить источник</button>}
+      {(!!sources?.length || !showingSources) && <button className="button primary" onClick={() => setUploading(true)}><Plus size={19} />Добавить источник</button>}
     </div>
     <nav className="workspace-tabs" aria-label="Разделы проекта">
-      <button className={!decisions ? 'active' : ''} onClick={() => openSource()} aria-current={!decisions ? 'page' : undefined}><FileText size={17} />Источники</button>
-      <button className={decisions ? 'active' : ''} onClick={openDecisions} aria-current={decisions ? 'page' : undefined}><History size={17} />Решения</button>
+      {WORKSPACE_TABS.map(({ section: tab, label, icon: Icon }) => <button key={tab} className={section === tab ? 'active' : ''}
+        onClick={() => openSection(tab)} aria-current={section === tab ? 'page' : undefined}><Icon size={17} />{label}</button>)}
     </nav>
     {project.demo_package && sources && <section className="demo-materials" aria-label="Учебные материалы">
       <div><strong>Материалы демо</strong><small>{sources.filter((item) => item.status === 'complete').length} из {sources.length} источников обработано</small></div>
@@ -302,10 +318,13 @@ function Workspace({ project, sourceId, decisions, openSource, openDecisions }: 
     </section>}
     {materialProblem && <Alert>{materialProblem}</Alert>}
     {problem && <Alert>{problem} <button className="text-button" onClick={() => setRefresh((stamp) => stamp + 1)}>Повторить</button></Alert>}
-    {decisions && <Decisions key={refresh} projectId={project.id} onSource={openSource} />}
-    {!decisions && !problem && !sources && <div className="loading" role="status"><LoaderCircle className="spin" size={20} />Загружаем источники…</div>}
-    {!decisions && sources && sources.length === 0 && !sourceId && <section className="first-upload"><div className="section-intro"><span className="tile-icon"><ScanText size={21} /></span><div><h2>Добавьте первый источник</h2><p>Например, текст встречи, протокол или рабочую заметку.</p></div></div><UploadForm projectId={project.id} onUploaded={uploaded} /></section>}
-    {!decisions && sources && (sources.length > 0 || sourceId) && <div className="workspace-grid">
+    {section === 'decisions' && <Decisions key={refresh} projectId={project.id} onSource={openSource} />}
+    {section === 'repeats' && sources && <Repeats projectId={project.id} sourceCount={sources.filter((item) => ['note', 'minutes', 'transcript'].includes(item.kind)).length} onSource={openSource} />}
+    {section === 'minutes' && sources && <Minutes projectId={project.id} sources={sources} reviewId={reviewId}
+      openReview={(item) => openSection('minutes', item)} onSource={openSource} />}
+    {section !== 'decisions' && !problem && !sources && <div className="loading" role="status"><LoaderCircle className="spin" size={20} />Загружаем источники…</div>}
+    {showingSources && sources && sources.length === 0 && !sourceId && <section className="first-upload"><div className="section-intro"><span className="tile-icon"><ScanText size={21} /></span><div><h2>Добавьте первый источник</h2><p>Например, текст встречи, протокол или рабочую заметку.</p></div></div><UploadForm projectId={project.id} onUploaded={uploaded} /></section>}
+    {showingSources && sources && (sources.length > 0 || sourceId) && <div className="workspace-grid">
       <section className="source-library" aria-label="Источники">
         <div className="library-title"><h2>Источники</h2><span>{sources.length}</span></div>
         {sources.map((item) => <button key={item.id} className={`source-row ${item.id === sourceId ? 'selected' : ''}`} onClick={() => openSource(item.id)} aria-current={item.id === sourceId ? 'page' : undefined}>

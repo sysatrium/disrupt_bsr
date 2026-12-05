@@ -14,8 +14,11 @@ from starlette.concurrency import run_in_threadpool
 from demo.load_package import DemoPackage, load_demo_package
 
 from . import config
-from .db import AnalysisJob, Document, GuestSession, Project, SessionFactory
-from .history import HISTORY_KINDS, history_view, queue_history, source_date
+from .db import AnalysisJob, Document, GuestSession, MinutesReview, Project, SessionFactory
+from .history import HISTORY_KINDS, REPEAT_KINDS, history_view, queue_history, snapshot_ids, snapshot_jobs, source_date
+from .minutes import MinutesCreate, MinutesSummary, MinutesView, MinutesVote
+from .repeats import RepeatView
+from .reviews import apply_change, draft_input, find_review, review_jobs, review_summary, review_view
 from .schemas import DecisionHistoryView, DocumentDetail, DocumentView, ProjectCreate, ProjectView, SourceKind
 
 app = FastAPI(title="Meeting Intelligence")
@@ -170,6 +173,88 @@ def create_demo(db: Database, guest: Guest, request_key: Annotated[UUID, Header(
 @app.get("/api/projects/{project_id}/decisions", response_model=DecisionHistoryView)
 def read_history(project_id: UUID, db: Database, guest: Guest):
     return history_view(db, owned_project(db, guest, project_id))
+
+
+@app.get("/api/projects/{project_id}/repeats", response_model=RepeatView)
+def read_repeats(project_id: UUID, db: Database, guest: Guest):
+    project = owned_project(db, guest, project_id)
+    jobs = snapshot_jobs(project, "repeats")
+    current = db.scalar(jobs.limit(1))
+    if current is None:
+        return RepeatView(status="idle")
+    published = current if current.status == "complete" else db.scalar(jobs.where(AnalysisJob.status == "complete").limit(1))
+    return RepeatView(
+        run_id=current.id, status=current.status, result=published.result if published else None,
+        outdated=bool(published and published.snapshot != snapshot_ids(db, project.id, REPEAT_KINDS)),
+    )
+
+
+@app.post("/api/projects/{project_id}/repeats", response_model=RepeatView, status_code=202)
+def start_repeats(project_id: UUID, db: Database, guest: Guest):
+    project = owned_project(db, guest, project_id)
+    db.execute(select(func.pg_advisory_xact_lock(3701692)))
+    snapshot = snapshot_ids(db, project.id, REPEAT_KINDS)
+    if len(snapshot) < 2:
+        raise HTTPException(422, "Добавьте хотя бы два протокола, расшифровки или заметки.")
+    latest = db.scalar(snapshot_jobs(project, "repeats").limit(1))
+    if latest and latest.snapshot == snapshot and latest.status != "failed":
+        return read_repeats(project_id, db, guest)
+    check_analysis_quota(db, guest.id, 1)
+    job = AnalysisJob(
+        project_id=project.id, step="repeats", history_version=latest.history_version + 1 if latest else 1,
+        snapshot=snapshot,
+    )
+    db.add(job)
+    db.commit()
+    return read_repeats(project_id, db, guest)
+
+
+@app.get("/api/projects/{project_id}/minutes", response_model=list[MinutesSummary])
+def list_minutes(project_id: UUID, db: Database, guest: Guest):
+    owned_project(db, guest, project_id)
+    return [review_summary(review) for review in db.scalars(select(MinutesReview).where(
+        MinutesReview.project_id == project_id,
+    ).order_by(MinutesReview.created_at.desc(), MinutesReview.id))]
+
+
+@app.post("/api/projects/{project_id}/minutes", response_model=MinutesView, status_code=202)
+def start_minutes(project_id: UUID, body: MinutesCreate, db: Database, guest: Guest):
+    project = owned_project(db, guest, project_id)
+    transcript = draft_input(db, project.id, body.transcript_id, "transcript")
+    draft = draft_input(db, project.id, body.draft_document_id, "minutes_draft") if body.draft_document_id else None
+    if draft and draft.meeting_date and transcript.meeting_date and draft.meeting_date != transcript.meeting_date:
+        raise HTTPException(422, "У расшифровки и черновика указаны разные даты встречи.")
+    db.execute(select(func.pg_advisory_xact_lock(3701692)))
+    previous = db.scalar(select(MinutesReview).where(
+        MinutesReview.project_id == project.id, MinutesReview.transcript_id == transcript.id,
+        MinutesReview.draft_document_id == body.draft_document_id,
+    ).order_by(MinutesReview.created_at.desc()).limit(1))
+    if previous and all(job.status != "failed" for job in review_jobs(db, previous.id).values()):
+        return review_view(db, previous)
+    check_analysis_quota(db, guest.id, 1 if draft else 2)
+    review = MinutesReview(
+        project_id=project.id, transcript_id=transcript.id, draft_document_id=body.draft_document_id,
+        version=1 if draft else 0, draft=draft.content.split("\n") if draft else None,
+    )
+    db.add(review)
+    db.flush()
+    if draft is None:
+        db.add(AnalysisJob(project_id=project.id, review_id=review.id, step="minutes_generate"))
+    db.add(AnalysisJob(project_id=project.id, review_id=review.id, step="minutes_check"))
+    db.commit()
+    return review_view(db, review)
+
+
+@app.get("/api/projects/{project_id}/minutes/{review_id}", response_model=MinutesView)
+def get_minutes(project_id: UUID, review_id: UUID, db: Database, guest: Guest):
+    owned_project(db, guest, project_id)
+    return review_view(db, find_review(db, project_id, review_id))
+
+
+@app.post("/api/projects/{project_id}/minutes/{review_id}/changes/{index}", response_model=MinutesView)
+def vote_minutes(project_id: UUID, review_id: UUID, index: int, body: MinutesVote, db: Database, guest: Guest):
+    owned_project(db, guest, project_id)
+    return apply_change(db, find_review(db, project_id, review_id, lock=True), index, body)
 
 
 @app.post("/api/projects/{project_id}/demo-materials/{kind}", response_model=DocumentView, status_code=202)

@@ -231,3 +231,51 @@ button svg, a svg { flex: none; }
 .decision-timeline { display: grid; gap: 7px; padding-left: 14px; border-left: 2px solid #dfd6f7; }
 .decision-timeline > li { position: relative; }
 .decision-timeline > li::before { content: ''; position: absolute; left: -19px; top: 16px; width: 7px; height: 7px; border-radius: 50%; background: #8670dd; }
+
+.meeting-review { display: grid; gap: 14px; min-width: 0; }
+.review-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 18px; }
+.review-heading .section-intro { margin: 0; }
+.review-topic, .review-draft, .review-change { min-width: 0; padding: 18px; }
+.review-topic h3, .review-draft h3, .review-changes > h3 { margin: 0 0 12px; font: 800 17px/1.35 var(--title-font); }
+.review-answer { display: grid; justify-items: start; gap: 6px; padding: 13px; margin-bottom: 12px; border: 1px solid #d5e8df; border-radius: 10px; background: #f0f8f4; }
+.review-answer strong { line-height: 1.5; }
+.review-mentions { list-style: none; display: grid; gap: 11px; margin: 13px 0 0; padding: 0; }
+.review-mentions li { border-top: 1px solid var(--border); padding-top: 10px; }
+.review-mentions li > p { font-size: 12px; color: var(--muted); font-weight: 650; margin: 0 0 5px; }
+.review-citation blockquote { margin: 0 0 6px; border-left: 3px solid #ded5fc; padding-left: 9px; color: var(--muted); font-size: 13px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
+.review-picker, .review-form label { display: grid; gap: 5px; font-size: 12px; font-weight: 700; }
+.review-picker { max-width: min(100%, 410px); }
+.review-picker select, .review-form select { min-width: 0; max-width: 100%; color: var(--ink); background: white; border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; min-height: 40px; }
+.review-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); gap: 12px; align-items: end; padding: 14px; }
+.review-form .button { justify-self: start; }
+.review-steps { display: flex; flex-wrap: wrap; gap: 7px; color: var(--muted); }
+.review-steps span { padding: 6px 9px; background: #f1edfc; border-radius: 7px; font-size: 12px; font-weight: 700; }
+.review-layout { display: grid; grid-template-columns: minmax(0, .82fr) minmax(0, 1.18fr); align-items: start; gap: 13px; }
+.review-draft h3 { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: baseline; }
+.review-draft small, .review-change small { color: var(--muted); font-size: 12px; font-weight: 550; }
+.review-draft ol { padding-left: 23px; margin: 0; }
+.review-draft li { margin-bottom: 10px; padding-left: 3px; font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; }
+.review-draft li:last-child { margin-bottom: 0; }
+.review-draft li .decision-source { display: flex; width: fit-content; margin-top: 3px; }
+.review-draft p { color: var(--muted); font-size: 13px; }
+.review-changes { min-width: 0; }
+.review-changes > h3 { margin: 2px 0 10px; }
+.review-change { display: grid; gap: 9px; margin-bottom: 11px; }
+.review-change-head, .review-change-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; }
+.review-change h4 { font-size: 14px; line-height: 1.4; margin: 0; }
+.review-comparison { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 168px), 1fr)); margin: 0; gap: 7px; }
+.review-comparison > div { background: #f7f5fc; border-radius: 8px; padding: 9px; min-width: 0; }
+.review-comparison > div:last-child { background: #f0f8f4; }
+.review-comparison dt { font-weight: 750; color: var(--muted); font-size: 11px; margin-bottom: 4px; }
+.review-comparison dd { font-size: 13px; line-height: 1.5; margin: 0; overflow-wrap: anywhere; }
+.review-run-log { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.review-run-log summary { cursor: pointer; }
+@media (max-width: 850px) {
+  .review-layout { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 480px) {
+  .workspace-tabs { gap: 2px; }
+  .workspace-tabs button { padding: 9px 5px; gap: 4px; font-size: 12px; }
+  .workspace-tabs button svg { width: 14px; }
+  .review-topic, .review-draft, .review-change { padding: 13px; }
+}
