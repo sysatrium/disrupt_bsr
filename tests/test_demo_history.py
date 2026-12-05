@@ -58,6 +58,18 @@ def test_demo_import_is_isolated_and_repeats_are_idempotent():
         assert pending["status"] == "queued" and pending["from_previous_snapshot"]
         assert pending["history"] == {"topics": [], "partial": False}
 
+        with SessionFactory.begin() as db:
+            newest = db.get(AnalysisJob, jobs[1].id)
+            newest.status = "complete"
+            newest.result = {"topics": [], "partial": True}
+        with SessionFactory.begin() as db:
+            older = db.get(AnalysisJob, jobs[0].id)
+            older.result = {"topics": [], "partial": False}
+
+        ready = guest.get(f"{project_url}/decisions").json()
+        assert ready["status"] == "complete" and not ready["from_previous_snapshot"]
+        assert ready["history"] == {"topics": [], "partial": True}
+
 
 def test_only_confirmed_evidence_can_change_the_current_decision():
     contents = [
