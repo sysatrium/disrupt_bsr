@@ -84,7 +84,7 @@ def test_claim_verdict_requires_exact_visible_utterance_and_separate_evidence():
     inputs = prepare_history((transcript, document))
     claim = {
         'assertion': transcript.content, 'line_from': 1, 'line_to': 1,
-        'verdict': 'supported', 'explanation': 'Документ фиксирует согласование отчёта.',
+        'subject': 'external_fact', 'verdict': 'supported', 'explanation': 'Документ фиксирует согласование отчёта.',
         'related': [{'source': 2, 'line_from': 1, 'line_to': 1}],
     }
     result = ground_claims(ClaimsDraft.model_validate({'claims': [claim]}), inputs)
@@ -104,3 +104,8 @@ def test_claim_verdict_requires_exact_visible_utterance_and_separate_evidence():
     claim['assertion'] = announcement.content
     result = ground_claims(ClaimsDraft.model_validate({'claims': [claim]}), executing)
     assert result.claims == []
+
+    announcement = HistorySource(uuid4(), 'next.txt', 'transcript', None, 'Согласовали новый порог допуска.')
+    executing = prepare_history((announcement, document))
+    claim.update(assertion=announcement.content, subject='new_decision')
+    assert ground_claims(ClaimsDraft.model_validate({'claims': [claim]}), executing).claims == []

@@ -71,7 +71,9 @@ services:
       dockerfile: infrastructure/backend.Dockerfile
       target: test
     command: python -m pytest -q
-    environment: *database-env
+    environment:
+      <<: *database-env
+      HOURLY_ANALYSES: "0"
     depends_on:
       migrate:
         condition: service_completed_successfully
