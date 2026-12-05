@@ -29,3 +29,5 @@ jobs:
           MEETING_TLS_DIRECTORY: /tmp/meeting-tls
           MEETING_TLS_HOST: localhost
         run: docker compose -f infrastructure/compose.production.yaml -f infrastructure/compose.tls.yaml config --quiet
+      - name: Validate certificate staging
+        run: python3 -B -m unittest discover -s tests -p tls_certificate_check.py
