@@ -9,13 +9,16 @@ from . import config
 from .schemas import AnalysisResult, Extraction, Finding
 
 
-def build_agent() -> Agent[list[str], Extraction]:
+def configured_model() -> OpenAIChatModel:
     api_key = os.environ.get("DEEPSEEK_API_KEY", "").strip()
     if not api_key:
         raise RuntimeError("DEEPSEEK_API_KEY is required for the analysis worker")
-    model = OpenAIChatModel(config.MODEL, provider=DeepSeekProvider(api_key=api_key))
+    return OpenAIChatModel(config.MODEL, provider=DeepSeekProvider(api_key=api_key))
+
+
+def build_agent() -> Agent[list[str], Extraction]:
     agent = Agent(
-        model,
+        configured_model(),
         deps_type=list[str],
         output_type=PromptedOutput(Extraction),
         retries=1,

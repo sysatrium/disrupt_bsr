@@ -8,6 +8,7 @@ FROM dependencies AS test
 RUN uv sync --locked
 COPY alembic.ini ./
 COPY backend ./backend
+COPY demo ./demo
 COPY tests ./tests
 ENV PATH="/app/.venv/bin:$PATH"
 
@@ -15,5 +16,6 @@ FROM dependencies AS production
 RUN uv sync --locked --no-dev && useradd --system --uid 10001 --create-home app
 COPY alembic.ini ./
 COPY backend ./backend
+COPY demo ./demo
 ENV PATH="/app/.venv/bin:$PATH"
 USER app

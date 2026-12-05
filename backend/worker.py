@@ -11,7 +11,8 @@ from sqlalchemy import and_, delete, or_, select, update
 from . import config
 from .analysis import analyze, build_agent
 from .db import AnalysisJob, Document, GuestSession, SessionFactory
-from .schemas import AnalysisResult
+from .decisions import HistorySource, analyze_history, build_decision_agent
+from .schemas import AnalysisResult, DecisionHistory
 
 log = logging.getLogger("worker")
 
@@ -20,7 +21,8 @@ log = logging.getLogger("worker")
 class ClaimedJob:
     id: UUID
     attempt: int
-    content: str
+    content: str | None
+    sources: tuple[HistorySource, ...] = ()
 
 
 def claim() -> ClaimedJob | None:
@@ -30,7 +32,7 @@ def claim() -> ClaimedJob | None:
             AnalysisJob.status == "running", AnalysisJob.lease_until < now,
             AnalysisJob.attempts >= config.MAX_ATTEMPTS,
         ).values(status="failed", failure="interrupted", finished_at=now, lease_until=None))
-        row = db.execute(select(AnalysisJob, Document.content).join(Document).where(
+        row = db.execute(select(AnalysisJob, Document.content).outerjoin(Document, Document.id == AnalysisJob.document_id).where(
             AnalysisJob.attempts < config.MAX_ATTEMPTS,
             or_(
                 and_(AnalysisJob.status == "queued", AnalysisJob.available_at <= now),
@@ -44,10 +46,19 @@ def claim() -> ClaimedJob | None:
         job.attempts += 1
         job.lease_until = now + timedelta(seconds=140)
         job.started_at = job.started_at or now
-        return ClaimedJob(job.id, job.attempts, content)
+        sources = ()
+        if job.project_id is not None:
+            ids = [UUID(item) for item in job.snapshot or []]
+            rows = db.scalars(select(Document).where(Document.project_id == job.project_id, Document.id.in_(ids)))
+            by_id = {document.id: document for document in rows}
+            sources = tuple(
+                HistorySource(document.id, document.name, document.kind, document.meeting_date, document.content)
+                for item in ids if (document := by_id.get(item)) is not None
+            )
+        return ClaimedJob(job.id, job.attempts, content, sources)
 
 
-def publish(claimed: ClaimedJob, result: AnalysisResult | None = None, failure: str | None = None, retry=False):
+def publish(claimed: ClaimedJob, result: AnalysisResult | DecisionHistory | None = None, failure: str | None = None, retry=False):
     now = datetime.now(UTC)
     if retry and claimed.attempt < config.MAX_ATTEMPTS:
         values = {"status": "queued", "available_at": now + timedelta(seconds=8 * claimed.attempt)}
@@ -58,7 +69,7 @@ def publish(claimed: ClaimedJob, result: AnalysisResult | None = None, failure: 
             AnalysisJob.id == claimed.id, AnalysisJob.attempts == claimed.attempt, AnalysisJob.status == "running",
         ).values(
             **values, lease_until=None, failure=failure, model=config.MODEL,
-            result=result.model_dump() if result else None,
+            result=result.model_dump(mode="json") if result else None,
         ))
     log.info("run=%s attempt=%d status=%s saved=%s error=%s", claimed.id, claimed.attempt,
              values["status"], bool(updated.rowcount), failure or "none")
@@ -66,6 +77,7 @@ def publish(claimed: ClaimedJob, result: AnalysisResult | None = None, failure: 
 
 async def run_worker():
     agent = build_agent()
+    decision_agent = build_decision_agent()
     next_cleanup = 0.0
     while True:
         loop_time = asyncio.get_running_loop().time()
@@ -79,7 +91,10 @@ async def run_worker():
             continue
         try:
             async with asyncio.timeout(100):
-                result = await analyze(agent, claimed.content)
+                if claimed.content is None:
+                    result = await analyze_history(decision_agent, claimed.sources)
+                else:
+                    result = await analyze(agent, claimed.content)
         except ModelHTTPError as error:
             transient = error.status_code == 429 or error.status_code >= 500
             code = "rate_limit" if error.status_code == 429 else "provider"

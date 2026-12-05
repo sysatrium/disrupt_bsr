@@ -4,6 +4,14 @@
 !alembic.ini
 !backend/
 !backend/**
+!demo/
+!demo/load_package.py
+!demo/pilot-launch/
+!demo/pilot-launch/manifest.json
+!demo/pilot-launch/documents/
+!demo/pilot-launch/documents/**
+!demo/pilot-launch/new-meeting/
+!demo/pilot-launch/new-meeting/**
 !tests/
 !tests/**
 !frontend/

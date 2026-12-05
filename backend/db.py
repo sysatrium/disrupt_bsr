@@ -1,7 +1,7 @@
-from datetime import datetime
+from datetime import date, datetime
 from uuid import UUID, uuid4
 
-from sqlalchemy import DateTime, ForeignKey, Index, String, UniqueConstraint, create_engine, func
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, String, UniqueConstraint, create_engine, func
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 
@@ -23,10 +23,16 @@ class GuestSession(Base):
 
 class Project(Base):
     __tablename__ = "projects"
+    __table_args__ = (UniqueConstraint("owner_id", "demo_request_key", name="uq_projects_demo_request"),)
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
     owner_id: Mapped[UUID] = mapped_column(ForeignKey("guest_sessions.id", ondelete="CASCADE"), index=True)
     title: Mapped[str] = mapped_column(String(80))
+    demo_package: Mapped[str | None] = mapped_column(String(80))
+    demo_version: Mapped[str | None] = mapped_column(String(24))
+    demo_request_key: Mapped[UUID | None]
+    timezone: Mapped[str] = mapped_column(String(60), server_default="Europe/Moscow")
+    stale_after_days: Mapped[int] = mapped_column(server_default="7")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
@@ -39,15 +45,28 @@ class Document(Base):
     upload_key: Mapped[UUID]
     name: Mapped[str] = mapped_column(String(180))
     content: Mapped[str]
+    kind: Mapped[str] = mapped_column(String(20), server_default="note")
+    meeting_date: Mapped[date | None]
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class AnalysisJob(Base):
     __tablename__ = "analysis_jobs"
-    __table_args__ = (Index("ix_analysis_jobs_queue", "status", "available_at"),)
+    __table_args__ = (
+        Index("ix_analysis_jobs_queue", "status", "available_at"),
+        UniqueConstraint("project_id", "history_version", name="uq_analysis_history_version"),
+        CheckConstraint(
+            "(document_id IS NOT NULL AND project_id IS NULL AND history_version IS NULL AND snapshot IS NULL) OR "
+            "(document_id IS NULL AND project_id IS NOT NULL AND history_version IS NOT NULL AND snapshot IS NOT NULL)",
+            name="ck_analysis_job_target",
+        ),
+    )
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
-    document_id: Mapped[UUID] = mapped_column(ForeignKey("documents.id", ondelete="CASCADE"), unique=True)
+    document_id: Mapped[UUID | None] = mapped_column(ForeignKey("documents.id", ondelete="CASCADE"), unique=True)
+    project_id: Mapped[UUID | None] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"))
+    history_version: Mapped[int | None]
+    snapshot: Mapped[list[str] | None] = mapped_column(JSONB(none_as_null=True))
     status: Mapped[str] = mapped_column(String(16), default="queued")
     attempts: Mapped[int] = mapped_column(default=0)
     available_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
