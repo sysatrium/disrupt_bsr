@@ -435,8 +435,10 @@ function SourcePanel({ projectId, sourceId }: { projectId: string; sourceId: str
       })}</div>
     </div> : <div className="analysis" aria-live="polite">
       {isPending && <div className="analysis-message" role="status"><LoaderCircle className="spin" size={25} /><div><h3>{source.status === 'queued' ? 'Источник в очереди' : 'Агент проверяет источник'}</h3><p>Статус обновится автоматически. Можно перейти в другой проект и вернуться позже.</p></div></div>}
-      {source.status === 'failed' && <Alert>{source.failure === 'rate_limit' ? 'DeepSeek временно ограничил запросы.' : 'Анализ не завершился.'} Исходный текст сохранён.</Alert>}
+      {source.status === 'failed' && <Alert>{source.failure === 'rate_limit' ? 'DeepSeek временно ограничил запросы.'
+        : source.failure === 'invalid_output' ? 'Не удалось подтвердить выводы DeepSeek.' : 'Анализ не завершился.'} Исходный текст сохранён.</Alert>}
       {source.status === 'complete' && <><div className="result-heading"><h3>Выводы по документу</h3><span><Check size={14} />{source.model ? 'Анализ DeepSeek' : 'Анализ завершён'}</span></div>
+        {source.result?.partial && <div className="decision-notice">Частичный результат. Показаны выводы с проверенными цитатами.</div>}
         {source.result?.findings.length ? <div className="findings">{source.result.findings.map((item, index) => <article className="finding" key={`${item.line_from}-${index}`}>
           <span className={`finding-kind ${item.kind}`}>{KIND_TEXT[item.kind]}</span><h4>{item.text}</h4>
           <blockquote>{item.quote}</blockquote>

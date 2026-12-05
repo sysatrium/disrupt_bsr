@@ -9,7 +9,7 @@ from pydantic_ai.exceptions import ModelHTTPError
 from sqlalchemy import and_, delete, or_, select, update
 
 from . import config
-from .analysis import analyze, build_agent
+from .analysis import analyze, build_agent, recover_analysis
 from .db import AnalysisJob, Document, GuestSession, MinutesReview, SessionFactory
 from .decisions import HistorySource, analyze_history, build_decision_agent
 from .minutes import MinutesChecked, MinutesGenerated, build_minutes_agents, check_minutes, generate_minutes
@@ -29,6 +29,7 @@ class ClaimedJob:
     step: str = "source"
     review_id: UUID | None = None
     draft: list[str] | None = None
+    failure: str | None = None
 
 
 def claim() -> ClaimedJob | None:
@@ -67,7 +68,7 @@ def claim() -> ClaimedJob | None:
             )
         return ClaimedJob(
             job.id, job.attempts, content, sources, job.step, job.review_id,
-            review.draft if review else None,
+            review.draft if review else None, job.failure,
         )
 
 
@@ -111,7 +112,8 @@ async def run_worker():
         try:
             async with asyncio.timeout(100):
                 if claimed.step == "source" and claimed.content is not None:
-                    result = await analyze(agent, claimed.content)
+                    extract = recover_analysis if claimed.failure == "invalid_output" else analyze
+                    result = await extract(agent, claimed.content)
                 elif claimed.step == "history":
                     result = await analyze_history(decision_agent, claimed.sources)
                 elif claimed.step == "repeats":
@@ -129,8 +131,9 @@ async def run_worker():
             publish(claimed, failure=code, retry=transient)
         except (TimeoutError, ConnectionError):
             publish(claimed, failure="timeout", retry=True)
-        except UnexpectedModelBehavior:
-            publish(claimed, failure="invalid_output")
+        except UnexpectedModelBehavior as error:
+            log.info("run=%s step=%s output_error=%s", claimed.id, claimed.step, type(error.__cause__).__name__)
+            publish(claimed, failure="invalid_output", retry=claimed.step == "source")
         except Exception as error:
             log.warning("run=%s error_type=%s", claimed.id, type(error).__name__)
             publish(claimed, failure="provider", retry=True)

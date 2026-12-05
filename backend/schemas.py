@@ -3,7 +3,7 @@ from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field, StrictInt
+from pydantic import BaseModel, Field, PrivateAttr, StrictInt
 
 Status = Literal["queued", "running", "complete", "failed"]
 FindingKind = Literal["decision", "action", "question", "fact"]
@@ -32,6 +32,7 @@ class FindingDraft(BaseModel):
 
 class Extraction(BaseModel):
     findings: list[FindingDraft] = Field(max_length=8)
+    _partial: bool = PrivateAttr(default=False)
 
 
 class Finding(FindingDraft):
@@ -40,6 +41,7 @@ class Finding(FindingDraft):
 
 class AnalysisResult(BaseModel):
     findings: list[Finding]
+    partial: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 class DocumentView(BaseModel):

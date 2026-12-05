@@ -31,7 +31,7 @@ export interface SourceDetail extends Source {
   run_id: string;
   model: string | null;
   failure: string | null;
-  result: { findings: Finding[] } | null;
+  result: { findings: Finding[]; partial?: boolean } | null;
   finished_at: string | null;
 }
 

@@ -4,15 +4,16 @@ import json
 from uuid import UUID, uuid4
 
 from fastapi.testclient import TestClient
-from pydantic_ai import Agent, PromptedOutput
+from pydantic_ai import Agent, PromptedOutput, UnexpectedModelBehavior
 from pydantic_ai.models.test import TestModel
 import pytest
 from sqlalchemy import update
 
-from backend.analysis import analyze, has_valid_lines
+from backend import analysis
+from backend.analysis import analyze, has_valid_lines, recover_analysis
 from backend.api import app
 from backend.db import AnalysisJob, SessionFactory
-from backend.schemas import AnalysisResult, Extraction
+from backend.schemas import AnalysisResult, Extraction, Finding
 from backend.worker import ClaimedJob, publish
 
 TEST_TEXT = "Встреча\nВера проверит отчёт до 24 ноября.\n"
@@ -98,6 +99,45 @@ def test_quote_is_copied_from_source_and_ranges_have_bounds():
     assert not has_valid_lines(3, 3, TEST_TEXT.split("\n"))
     assert not has_valid_lines(2, 1, TEST_TEXT.split("\n"))
     assert not has_valid_lines(1, 4, TEST_TEXT.split("\n"))
+
+
+def test_invalid_citation_does_not_discard_verified_findings_after_retry(monkeypatch):
+    draft = {"findings": [
+        {"kind": "action", "text": "Вера проверит отчёт", "line_from": 2, "line_to": 2},
+        {"kind": "decision", "text": "Проверка завершена", "line_from": 1, "line_to": 20},
+    ]}
+    monkeypatch.setattr(analysis, "configured_model", lambda: TestModel(custom_output_text=json.dumps(draft)))
+    result = asyncio.run(analyze(analysis.build_agent(), TEST_TEXT))
+    assert result.partial
+    assert len(result.findings) == 1
+    assert result.findings[0].quote == "Вера проверит отчёт до 24 ноября."
+
+
+def test_recovery_keeps_citations_bound_to_original_lines_and_marks_failed_part(monkeypatch):
+    async def analyze_part(agent, lines, *, offset, limit):
+        assert limit == 4
+        if offset == 0:
+            raise UnexpectedModelBehavior("Rejected model output")
+        return AnalysisResult(findings=[
+            Finding(kind="action", text="Вера проверит отчёт", line_from=offset + 1,
+                    line_to=offset + 1, quote=lines[0]),
+        ])
+
+    monkeypatch.setattr(analysis, "analyze_lines", analyze_part)
+    content = "Открытие встречи.\nОбсуждение.\nВера проверит отчёт.\nЗавершение."
+    result = asyncio.run(recover_analysis(None, content))
+    assert result.partial
+    assert result.findings[0].line_from == result.findings[0].line_to == 3
+    assert result.findings[0].quote == content.split("\n")[2]
+
+
+def test_recovery_offsets_verified_citations_in_both_parts():
+    draft = {"findings": [{"kind": "fact", "text": "Первая запись части", "line_from": 1, "line_to": 1}]}
+    agent = Agent(TestModel(custom_output_text=json.dumps(draft)), output_type=PromptedOutput(Extraction))
+    lines = ["Начало встречи.", "Подготовка.", "Утверждён срок.", "Завершение."]
+    result = asyncio.run(recover_analysis(agent, "\n".join(lines)))
+    assert not result.partial
+    assert [(item.line_from, item.quote) for item in result.findings] == [(1, lines[0]), (3, lines[2])]
 
 
 def test_production_worker_needs_a_key(monkeypatch):
