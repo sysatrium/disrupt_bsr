@@ -1,0 +1,22 @@
+name: Workspace checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build frontend
+        run: docker compose build web
+      - name: Run PostgreSQL integration checks
+        run: docker compose --profile test run --build --rm tests
+      - name: Validate demo package
+        run: python3 -B -m demo.load_package

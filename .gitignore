@@ -1,3 +1,10 @@
 .env
 .env.*
 !.env.example
+__pycache__/
+.pytest_cache/
+.venv/
+.serena/
+node_modules/
+frontend/dist/
+test-results/

@@ -1,0 +1,80 @@
+x-backend: &backend
+  image: meeting-intelligence-backend:local
+  build:
+    context: .
+    dockerfile: infrastructure/backend.Dockerfile
+  restart: unless-stopped
+
+x-database-env: &database-env
+  DATABASE_URL: postgresql+psycopg://meeting:${POSTGRES_PASSWORD:-meeting-local}@db:5432/meeting
+
+services:
+  db:
+    image: postgres:17-alpine@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24
+    environment:
+      POSTGRES_USER: meeting
+      POSTGRES_DB: meeting
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-meeting-local}
+    volumes:
+      - database:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD-SHELL, pg_isready -U meeting -d meeting]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  migrate:
+    <<: *backend
+    command: alembic upgrade head
+    restart: "no"
+    environment: *database-env
+    depends_on:
+      db:
+        condition: service_healthy
+
+  api:
+    <<: *backend
+    command: uvicorn backend.api:app --host 0.0.0.0 --port 8000 --no-access-log
+    environment:
+      <<: *database-env
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  worker:
+    <<: *backend
+    command: python -m backend.worker
+    environment:
+      <<: *database-env
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      DEEPSEEK_MODEL: ${DEEPSEEK_MODEL:-deepseek-flash}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  web:
+    build:
+      context: .
+      dockerfile: infrastructure/web.Dockerfile
+    ports:
+      - "127.0.0.1:${MEETING_PORT:-8787}:8080"
+    depends_on:
+      - api
+    restart: unless-stopped
+
+  tests:
+    profiles: [test]
+    build:
+      context: .
+      dockerfile: infrastructure/backend.Dockerfile
+      target: test
+    command: python -m pytest -q
+    environment: *database-env
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+volumes:
+  database:
