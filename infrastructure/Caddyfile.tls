@@ -1,0 +1,10 @@
+{
+    admin off
+    auto_https off
+    persist_config off
+}
+
+https://{$MEETING_TLS_HOST}:8443 {
+    tls /run/meeting-tls/fullchain.pem /run/meeting-tls/privkey.pem
+    reverse_proxy web:8080
+}
