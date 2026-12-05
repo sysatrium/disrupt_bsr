@@ -1,6 +1,6 @@
 import * as Dialog from '@radix-ui/react-dialog';
 import { ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUpRight, AudioLines, Check, ChevronRight, CircleAlert, ClipboardCheck, ClipboardList, FileText, Folder, FolderOpen, History, Layers3, ListRestart, LoaderCircle, Plus, ScanText, Sparkles, Upload, X } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { addDemoMaterial, createProject, getProjects, getSource, getSources, startDemo, uploadSource } from './api';
 import type { Finding, Project, Source, SourceDetail, SourceKind, Status } from './api';
@@ -199,6 +199,7 @@ export function App() {
 
 function UploadForm({ projectId, onUploaded }: { projectId: string; onUploaded: (source: Source) => void }) {
   const input = useRef<HTMLInputElement>(null);
+  const fieldId = useId();
   const [selection, setSelection] = useState<{ file: File; key: string } | null>(null);
   const [error, setError] = useState('');
   const [dragging, setDragging] = useState(false);
@@ -235,12 +236,18 @@ function UploadForm({ projectId, onUploaded }: { projectId: string; onUploaded: 
       <div className="upload-icon">{selection ? <FileText size={24} /> : <Upload size={24} />}</div>
       {selection ? <><strong className="selected-file" title={selection.file.name}>{selection.file.name}</strong><button type="button" className="text-button" onClick={() => input.current?.click()} disabled={sending}>Заменить файл</button></> : <><strong>Перетащите текстовый файл сюда</strong><button type="button" className="button secondary" onClick={() => input.current?.click()}>Выбрать файл</button><small>.txt · UTF-8 · до 32 КБ</small></>}
     </div>
-    {selection && <details className="upload-metadata">
-      <summary>Тип и дата источника</summary>
-      <div><label>Тип<select value={kind} onChange={(event) => { setKind(event.target.value as SourceKind); setSelection({ ...selection, key: crypto.randomUUID() }); }} disabled={sending}>
-        {(Object.keys(SOURCE_KINDS) as SourceKind[]).filter((value) => value !== 'task_register').map((value) => <option key={value} value={value}>{SOURCE_KINDS[value]}</option>)}
-      </select></label><label>Дата встречи<input type="date" value={meetingDate} onChange={(event) => { setMeetingDate(event.target.value); setSelection({ ...selection, key: crypto.randomUUID() }); }} disabled={sending} /></label></div>
-    </details>}
+    {selection && <div className="upload-metadata">
+      <div>
+        <label htmlFor={`${fieldId}-kind`}>Тип источника</label>
+        <select id={`${fieldId}-kind`} value={kind} onChange={(event) => { setKind(event.target.value as SourceKind); setSelection({ ...selection, key: crypto.randomUUID() }); }} disabled={sending}>
+          {(Object.keys(SOURCE_KINDS) as SourceKind[]).filter((value) => value !== 'task_register').map((value) => <option key={value} value={value}>{SOURCE_KINDS[value]}</option>)}
+        </select>
+      </div>
+      <div>
+        <label htmlFor={`${fieldId}-date`}>Дата встречи</label>
+        <input id={`${fieldId}-date`} type="date" value={meetingDate} onChange={(event) => { setMeetingDate(event.target.value); setSelection({ ...selection, key: crypto.randomUUID() }); }} disabled={sending} />
+      </div>
+    </div>}
     {error && <Alert>{error}</Alert>}
     <div className="upload-controls">
       <button type="button" className="text-button" disabled={sending} onClick={() => selectFile(new File([DEMO_TEXT], 'Встреча по запуску пилота.txt', { type: 'text/plain' }))}><ArrowDownToLine size={16} />Взять учебный файл</button>

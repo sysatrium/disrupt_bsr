@@ -204,11 +204,10 @@ button svg, a svg { flex: none; }
 .demo-materials small { color: var(--muted); font-size: 12px; margin-top: 3px; }
 .demo-actions { display: flex; flex-wrap: wrap; gap: 7px; }
 .demo-actions .button { min-height: 36px; font-size: 12px; }
-.upload-metadata { color: var(--muted); font-size: 12px; }
-.upload-metadata summary { cursor: pointer; font-weight: 650; color: #514078; }
-.upload-metadata > div { display: flex; flex-wrap: wrap; gap: 10px; padding-top: 9px; }
-.upload-metadata label { display: grid; gap: 4px; }
-.upload-metadata :is(select, input) { min-height: 37px; border-radius: 7px; border: 1px solid var(--border); padding: 4px 8px; color: var(--ink); background: white; }
+.upload-metadata { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 155px), 1fr)); gap: 10px; }
+.upload-metadata > div { display: grid; gap: 5px; min-width: 0; }
+.upload-metadata label { color: var(--muted); font-size: 12px; font-weight: 650; }
+.upload-metadata :is(select, input) { width: 100%; min-width: 0; min-height: 37px; border-radius: 7px; border: 1px solid var(--border); padding: 4px 8px; color: var(--ink); background: white; }
 .decision-workspace { display: grid; gap: 12px; }
 .decision-heading { display: flex; gap: 11px; align-items: center; }
 .decision-notice { display: flex; gap: 8px; align-items: center; color: #554975; background: #f4efff; border-radius: 9px; padding: 10px; font-size: 13px; }
