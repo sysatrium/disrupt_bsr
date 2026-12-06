@@ -100,6 +100,7 @@ function TaskCard({ task, projectId, onSource, members, onChange }: {
     <div className="project-check-tags">
       <CreationDate item={task} />
       <span className={`decision-status ${task.state === 'done' ? 'confirmed' : 'proposed'}`}>{TASK_STATES[task.state]}</span>
+      {task.requires_review && <span className="decision-status disputed">Требует проверки</span>}
       {task.overdue && <span className="decision-status disputed">Просрочено</span>}
       {task.issues.map((issue) => <span className={`decision-status ${issue === 'overdue' ? 'disputed' : 'proposed'}`} key={issue}>{ISSUE_LABELS[issue]}</span>)}
       {!task.issues.length && task.card && <span className="decision-status confirmed">Есть карточка CSV</span>}
@@ -112,7 +113,8 @@ function TaskCard({ task, projectId, onSource, members, onChange }: {
           {task.assignee && <div><dt>Исполнитель в источнике</dt><dd>{task.assignee}</dd></div>}
           {task.due_quote && <div><dt>Срок</dt><dd>{task.due_quote}</dd></div>}
         </dl>}
-        <Citation projectId={projectId} evidence={task.evidence} onSource={onSource} />
+        {task.evidence && <Citation projectId={projectId} evidence={task.evidence} onSource={onSource} />}
+        {task.requires_review && <p className="check-detail">Источник поручения удалён.</p>}
         {task.mentions.length > 0 && <div className="task-mentions">
           <p className="check-evidence-label">Другие упоминания</p>
           <ul>{task.mentions.map((mention) => <li key={`${mention.document_id}-${mention.line_from}-${mention.line_to}`}>
@@ -156,7 +158,7 @@ export function Tasks({ projectId, sources, onSource }: { projectId: string; sou
   const [sort, setSort] = useState<BoardSort>('newest');
   const [sourceFilter, setSourceFilter] = useState(() => new URLSearchParams(location.search).get('source') ?? 'all');
   const actions = view?.result?.actions ?? [];
-  const sourcesWithTasks = new Set(actions.flatMap((action) => [action.evidence, ...action.mentions].map((item) => item.document_id)));
+  const sourcesWithTasks = new Set(actions.flatMap((action) => [action.evidence, ...action.mentions].flatMap((item) => item ? [item.document_id] : [])));
   const mentionedAssignees = [...new Set(actions.flatMap((action) => !action.member_id && action.assignee ? [action.assignee] : []))]
     .sort((left, right) => left.localeCompare(right, 'ru'));
   const target = window.location.hash.slice(1);
@@ -166,7 +168,7 @@ export function Tasks({ projectId, sources, onSource }: { projectId: string; sou
     const assigneeMatches = memberId === 'all' || (memberId === 'unassigned' && !action.member_id)
       || action.member_id === memberId || (!action.member_id && memberId === `source:${action.assignee}`);
     const dueMatches = due === 'all' || (due === 'overdue' ? action.overdue : Boolean(action.due_on) === (due === 'dated'));
-    const sourceMatches = sourceFilter === 'all' || [action.evidence, ...action.mentions].some((item) => item.document_id === sourceFilter);
+    const sourceMatches = sourceFilter === 'all' || [action.evidence, ...action.mentions].some((item) => item?.document_id === sourceFilter);
     return stateMatches && assigneeMatches && dueMatches && sourceMatches;
   }).sort((left, right) => compareBoardDates(left, right, sort) ||
     Number(right.origin === 'question') - Number(left.origin === 'question') || left.id.localeCompare(right.id));

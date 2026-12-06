@@ -116,6 +116,9 @@ button svg, a svg { flex: none; }
 .panel { min-width: 0; padding: 18px; }
 .panel-empty { display: grid; place-items: center; gap: 7px; text-align: center; padding: 40px 18px; }
 .panel-header { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+.source-panel-header { flex-wrap: wrap; }
+.source-actions, .source-delete-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.source-delete-actions { justify-content: flex-end; margin-top: 16px; }
 .panel-heading { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .panel-heading h2 { font: 800 clamp(14px, 2vw, 18px)/1.35 var(--title-font); overflow-wrap: anywhere; }
 .panel-heading p { color: var(--muted); font-size: 12px; margin-top: 3px; }

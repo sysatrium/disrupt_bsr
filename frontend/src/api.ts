@@ -92,7 +92,7 @@ export interface TaskAction {
   assignee: string | null;
   due_quote: string | null;
   date: string | null;
-  evidence: Evidence;
+  evidence: Evidence | null;
   mentions: Evidence[];
   card: {
     task_id: string;
@@ -113,6 +113,7 @@ export interface TaskAction {
   origin: 'source' | 'source_finding' | 'question';
   created_at: string | null;
   source_uploaded_at: string | null;
+  requires_review?: boolean;
 }
 
 export type TaskState = 'new' | 'in_progress' | 'done' | 'cancelled';
@@ -137,6 +138,7 @@ export interface AssignedTask {
   overdue: boolean;
   created_at: string | null;
   source_uploaded_at: string | null;
+  requires_review?: boolean;
 }
 
 export interface ProjectRun {
@@ -147,6 +149,8 @@ export interface ProjectRun {
   created_at: string;
   finished_at: string | null;
   overdue_count: number | null;
+  source_name: string | null;
+  invalidated_reviews: number | null;
 }
 
 export type TasksView = SnapshotCheck<{
@@ -172,6 +176,13 @@ export interface ProjectQuestion {
   confirmed_answer: QuestionAnswer | null;
   created_at: string | null;
   source_uploaded_at: string | null;
+  requires_review?: boolean;
+}
+
+export interface SourceDeletion {
+  id: string;
+  rebuilds: { id: string; step: string }[];
+  invalidated_reviews: number;
 }
 
 export type QuestionsView = SnapshotCheck<{ questions: ProjectQuestion[]; partial: boolean }> & { tasks: TasksView['result'] };
@@ -261,6 +272,10 @@ export function resetDemo(project: Project) {
 
 export function addDemoMaterial(projectId: string, kind: 'transcript' | 'minutes_draft') {
   return request<Source>(`/projects/${projectId}/demo-materials/${kind}`, { method: 'POST' });
+}
+
+export function deleteSource(projectId: string, sourceId: string) {
+  return request<SourceDeletion>(`/projects/${projectId}/documents/${sourceId}`, { method: 'DELETE' });
 }
 
 export function getDecisionHistory(projectId: string, signal?: AbortSignal) {

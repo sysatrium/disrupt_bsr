@@ -1,9 +1,9 @@
 import * as Dialog from '@radix-ui/react-dialog';
-import { ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUpRight, AudioLines, Check, ChevronRight, CircleAlert, CircleHelp, ClipboardCheck, ClipboardList, FileText, Folder, FolderOpen, History, Layers3, ListRestart, LoaderCircle, Plus, ScanText, Settings, ShieldCheck, Sparkles, Upload, X } from 'lucide-react';
+import { ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUpRight, AudioLines, Check, ChevronRight, CircleAlert, CircleHelp, ClipboardCheck, ClipboardList, FileText, Folder, FolderOpen, History, Layers3, ListRestart, LoaderCircle, Plus, ScanText, Settings, ShieldCheck, Sparkles, Trash2, Upload, X } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
-import { addDemoMaterial, createProject, getProjectRuns, getProjects, getSource, getSources, resetDemo, startDemo, uploadSource } from './api';
-import type { Finding, Project, ProjectRun, Source, SourceDetail, SourceKind, Status } from './api';
+import { addDemoMaterial, createProject, deleteSource, getProjectRuns, getProjects, getSource, getSources, resetDemo, startDemo, uploadSource } from './api';
+import type { Finding, Project, ProjectRun, Source, SourceDeletion, SourceDetail, SourceKind, Status } from './api';
 import { Decisions } from './decisions';
 import { Minutes, Repeats } from './meeting-review';
 import { Claims, Tasks } from './project-checks';
@@ -355,6 +355,7 @@ function Workspace({ project, sourceId, section, reviewId, openSource, openSecti
   const [uploading, setUploading] = useState(false);
   const [demoUploading, setDemoUploading] = useState(false);
   const [materialProblem, setMaterialProblem] = useState('');
+  const [deletion, setDeletion] = useState<{ name: string; result: SourceDeletion } | null>(null);
   const transcriptAdded = sources?.some((item) => item.name === '07-transcript.txt');
   const draftAdded = sources?.some((item) => item.name === '08-draft.txt');
   const showingSources = section === 'sources';
@@ -379,6 +380,13 @@ function Workspace({ project, sourceId, section, reviewId, openSource, openSecti
     setSources((items) => [source, ...(items ?? []).filter((item) => item.id !== source.id)]);
     setUploading(false);
     openSource(source.id);
+    setRefresh((stamp) => stamp + 1);
+  }
+
+  function sourceDeleted(name: string, result: SourceDeletion) {
+    setSources((items) => items?.filter((item) => item.id !== result.id) ?? null);
+    setDeletion({ name, result });
+    openSource();
     setRefresh((stamp) => stamp + 1);
   }
 
@@ -416,6 +424,11 @@ function Workspace({ project, sourceId, section, reviewId, openSource, openSecti
       <DemoCaseGuide section={section} onOpen={openSection} />
     </section>}
     {materialProblem && <Alert>{materialProblem}</Alert>}
+    {showingSources && deletion && <div className="decision-notice" role="status">
+      <p>«{deletion.name}» удалён.{deletion.result.rebuilds.length > 0 && ' Затронутые результаты поставлены в очередь на обновление.'}
+        {deletion.result.invalidated_reviews > 0 && ' Связанные сверки протоколов сняты.'}</p>
+      <button className="text-button" onClick={() => openSection('runs')}>Открыть журнал <ArrowRight size={14} /></button>
+    </div>}
     {showingSources && resetNotice && <p className="decision-notice" role="status">Демопроект сброшен. Начальные материалы поставлены в очередь.</p>}
     {problem && <Alert>{problem} <button className="text-button" onClick={() => setRefresh((stamp) => stamp + 1)}>Повторить</button></Alert>}
     {section === 'decisions' && <Decisions key={refresh} projectId={project.id} onSource={openSource} />}
@@ -437,7 +450,7 @@ function Workspace({ project, sourceId, section, reviewId, openSource, openSecti
           <FileText size={20} /><span className="source-label"><strong title={item.name}>{item.name}</strong><span>{SOURCE_KINDS[item.kind]} · {dateLabel(item.meeting_date ?? item.created_at)}</span></span><Chip status={item.status} />
         </button>)}
       </section>
-      {sourceId ? <SourcePanel key={sourceId} projectId={project.id} sourceId={sourceId} /> : <div className="panel panel-empty"><span className="tile-icon"><ClipboardList size={23} /></span><h2>Выберите источник</h2><p>Откройте его, чтобы посмотреть выводы и цитаты.</p></div>}
+      {sourceId ? <SourcePanel key={sourceId} projectId={project.id} sourceId={sourceId} onDeleted={sourceDeleted} /> : <div className="panel panel-empty"><span className="tile-icon"><ClipboardList size={23} /></span><h2>Выберите источник</h2><p>Откройте его, чтобы посмотреть выводы и цитаты.</p></div>}
     </div>}
     <Modal open={uploading} onOpen={setUploading} title="Добавить источник" description={`Проект «${project.title}»`}>
       {uploading && <UploadForm projectId={project.id} onUploaded={uploaded} />}
@@ -447,6 +460,7 @@ function Workspace({ project, sourceId, section, reviewId, openSource, openSecti
 
 const RUN_STEPS: Record<string, string> = {
   source: 'Анализ источника', history: 'История решений', repeats: 'Повторы', tasks: 'Сбор и сверка поручений',
+  source_delete: 'Источник удалён',
   claims: 'Проверка расшифровки', claim_board: 'Проверка утверждений', task_schedule: 'Плановая проверка сроков',
   questions: 'Сбор открытых вопросов',
   minutes_generate: 'Черновик протокола', minutes_check: 'Сверка протокола',
@@ -477,6 +491,7 @@ function RunJournal({ projectId }: { projectId: string }) {
     {runs?.length === 0 && <p className="panel decision-empty">В проекте ещё не было запусков.</p>}
     {!!runs?.length && <ul className="panel team-list">{runs.map((run) => <li key={run.id}>
       <div><strong>{RUN_STEPS[run.step] ?? 'Обработка проекта'}</strong>
+        {run.source_name && <p>{run.source_name}{Boolean(run.invalidated_reviews) && ` · Сверок снято: ${run.invalidated_reviews}`}</p>}
         <p>{new Date(run.finished_at ?? run.created_at).toLocaleString('ru-RU', { dateStyle: 'medium', timeStyle: 'short' })}
           {run.attempts > 1 && ` · Попыток: ${run.attempts}`}{run.overdue_count !== null && ` · Просрочено: ${run.overdue_count}`}</p></div>
       <Chip status={run.status} />
@@ -490,10 +505,15 @@ function initialEvidence() {
   return { line_from: Number(match[1]), line_to: Number(match[2] ?? match[1]) };
 }
 
-function SourcePanel({ projectId, sourceId }: { projectId: string; sourceId: string }) {
+function SourcePanel({ projectId, sourceId, onDeleted }: {
+  projectId: string; sourceId: string; onDeleted: (name: string, result: SourceDeletion) => void;
+}) {
   const [source, setSource] = useState<SourceDetail | null>(null);
   const [problem, setProblem] = useState('');
   const [retry, setRetry] = useState(0);
+  const [confirming, setConfirming] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteProblem, setDeleteProblem] = useState('');
   const [evidence, setEvidence] = useState(initialEvidence);
   const [mode, setMode] = useState<'result' | 'source'>(() => initialEvidence() ? 'source' : 'result');
   const activeLine = useRef<HTMLDivElement>(null);
@@ -530,6 +550,14 @@ function SourcePanel({ projectId, sourceId }: { projectId: string; sourceId: str
     if (window.location.hash) window.history.replaceState(null, '', window.location.pathname);
   }
 
+  async function remove() {
+    if (!source || deleting) return;
+    setDeleting(true);
+    setDeleteProblem('');
+    try { onDeleted(source.name, await deleteSource(projectId, sourceId)); }
+    catch (error) { setDeleteProblem(formatError(error)); setDeleting(false); }
+  }
+
   if (problem) return <div className="panel"><Alert>{problem} <button className="text-button" onClick={() => setRetry((stamp) => stamp + 1)}>Повторить</button></Alert></div>;
   if (!source) return <div className="panel loading" role="status"><LoaderCircle className="spin" size={20} />Открываем источник…</div>;
   const isPending = source.status === 'queued' || source.status === 'running';
@@ -539,7 +567,22 @@ function SourcePanel({ projectId, sourceId }: { projectId: string; sourceId: str
     ...(source.claim_marks ?? []).map((mark) => ({ ...mark, section: 'claims', type: 'claim', label: 'Утверждение' })),
     ...(source.question_marks ?? []).map((mark) => ({ ...mark, section: 'questions', type: 'question', label: 'Открытый вопрос' }))];
   return <section className="panel" aria-label="Источник и анализ">
-    <div className="panel-header"><div className="panel-heading"><span className="tile-icon"><FileText size={20} /></span><div><h2>{source.name}</h2><p>Загружен {dateLabel(source.created_at)}</p></div></div><Chip status={source.status} /></div>
+    <div className="panel-header source-panel-header">
+      <div className="panel-heading"><span className="tile-icon"><FileText size={20} /></span><div><h2>{source.name}</h2><p>Загружен {dateLabel(source.created_at)}</p></div></div>
+      <div className="source-actions"><Chip status={source.status} />
+        <button className="button secondary" onClick={() => { setDeleteProblem(''); setConfirming(true); }}><Trash2 size={16} aria-hidden="true" />Удалить источник</button>
+      </div>
+    </div>
+    <Modal open={confirming} onOpen={(open) => { if (!deleting) setConfirming(open); }} title={`Удалить «${source.name}»?`}
+      description="Документ и его цитаты станут недоступны. Затронутые результаты обновятся по оставшимся источникам.">
+      {deleteProblem && <Alert>{deleteProblem}</Alert>}
+      <div className="source-delete-actions">
+        <button className="button secondary" disabled={deleting} onClick={() => setConfirming(false)}>Отмена</button>
+        <button className="button danger" disabled={deleting} onClick={() => void remove()}>
+          {deleting ? <><LoaderCircle size={16} className="spin" />Удаляем…</> : 'Удалить и обновить'}
+        </button>
+      </div>
+    </Modal>
     {source.boards_pending && <div className="decision-notice" role="status">Обновляем списки проекта по этому источнику…</div>}
     <div className="view-switch" aria-label="Раздел источника">
       <button className={mode === 'result' ? 'active' : ''} aria-pressed={mode === 'result'} onClick={showResult}><Sparkles size={16} />Выводы</button>

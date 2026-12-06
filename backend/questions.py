@@ -36,8 +36,9 @@ class Answer(BaseModel):
 
 class Question(BaseModel):
     question: str
-    mentions: list[DecisionEvidence] = Field(min_length=1)
+    mentions: list[DecisionEvidence]
     suggested_answer: Answer | None = None
+    requires_review: bool = False
 
     def references(self) -> list[DecisionEvidence]:
         return self.mentions
@@ -200,8 +201,9 @@ def question_view(row: ProjectQuestion, uploads: dict[UUID, datetime]) -> Questi
 
 def questions_view(db: Session, project: Project, tasks: TaskReport | None = None) -> QuestionsView:
     current, published = snapshot_results(db, project, "questions")
-    uploads = source_upload_times(db, project.id) if published else {}
-    report = QuestionsReport(questions=[question_view(row, uploads) for row in question_rows(db, project.id)],
-                             partial=bool(published.result.get("partial"))) if published else None
+    rows = question_rows(db, project.id)
+    uploads = source_upload_times(db, project.id) if rows else {}
+    report = QuestionsReport(questions=[question_view(row, uploads) for row in rows],
+                             partial=bool(published and published.result.get("partial"))) if published or rows else None
     return QuestionsView(status=current.status if current else "idle", run_id=current.id if current else None,
                          result=report, outdated=bool(published and published.id != current.id), tasks=tasks)

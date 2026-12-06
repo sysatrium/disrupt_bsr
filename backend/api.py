@@ -18,7 +18,7 @@ from . import config
 from .claim_checks import ClaimsView
 from .db import AnalysisJob, Document, GuestSession, MinutesReview, Project, ProjectClaim, ProjectQuestion, ProjectTask, ResetAnalysisUsage, SessionFactory, TeamMember
 from .documents import SourceError, extract_text, source_extension, upload_limit
-from .history import HISTORY_KINDS, REPEAT_KINDS, first_source_upload, history_view, queue_history, snapshot_ids, snapshot_jobs, snapshot_results, source_date, source_upload_times
+from .history import CLAIM_SOURCES, HISTORY_KINDS, REPEAT_KINDS, first_source_upload, history_view, queue_history, snapshot_ids, snapshot_jobs, snapshot_results, source_date, source_upload_times
 from .minutes import MinutesCreate, MinutesSummary, MinutesView, MinutesVote
 from .project_boards import (
     TASK_SOURCES, AssignedTask, ClaimBoardView, InvitationAccept, InvitationView, ProjectRun, TaskUpdate, TeamMemberCreate,
@@ -29,11 +29,12 @@ from .questions import Answer, Question, QuestionConfirm, QuestionTaskCreate, Qu
 from .repeats import RepeatView
 from .reviews import apply_change, draft_input, find_review, review_jobs, review_summary, review_view
 from .schemas import AnalysisResult, DecisionHistoryView, DemoReset, DocumentDetail, DocumentView, ProjectCreate, ProjectView, SourceKind, TaskMark
+from .source_lifecycle import SourceDeletion, delete_project_source
 from .task_checks import TASK_RESULT_VERSION, MatchedAction, TaskResult, TasksView, evaluate_tasks, mark_task_mentions
 from .task_registry import read_registry
 from .utterances import is_reported_outcome
 
-CLAIM_SOURCES = HISTORY_KINDS - {"transcript"}
+NON_ANALYSIS_STEPS = ("task_schedule", "source_delete")
 
 app = FastAPI(title="Meeting Intelligence")
 
@@ -213,7 +214,7 @@ def reset_demo(project_id: UUID, body: DemoReset, db: Database, guest: Guest):
     usage = select(AnalysisJob.id, literal(project.owner_id), AnalysisJob.created_at).outerjoin(
         Document, Document.id == AnalysisJob.document_id,
     ).where(func.coalesce(AnalysisJob.project_id, Document.project_id) == project.id,
-            AnalysisJob.created_at > cutoff, AnalysisJob.step != "task_schedule")
+            AnalysisJob.created_at > cutoff, AnalysisJob.step.not_in(NON_ANALYSIS_STEPS))
     db.execute(insert(ResetAnalysisUsage).from_select(["id", "owner_id", "created_at"], usage))
     # New documents and jobs get fresh IDs so a worker holding old inputs cannot publish.
     for table in (AnalysisJob, MinutesReview, ProjectQuestion, ProjectTask, ProjectClaim, TeamMember, Document):
@@ -398,9 +399,9 @@ def set_question_task(project_id: UUID, question_id: UUID, body: QuestionTaskCre
     else:
         question = Question.model_validate(row.data)
         title = (body.title or "").strip() or f"Уточнить: {question.question}"[:280]
-        primary, *mentions = question.mentions
+        primary = question.mentions[0] if question.mentions else None
         data = MatchedAction(action=title, assignee=None, due_quote=None, date=None, evidence=primary,
-                             mentions=mentions, card=None, origin="question")
+                             mentions=question.mentions[1:], card=None, origin="question", requires_review=primary is None)
         task = ProjectTask(project_id=project.id, data=data.model_dump(mode="json"))
         db.add(task)
         db.flush()
@@ -416,12 +417,15 @@ def confirm_question(project_id: UUID, question_id: UUID, body: QuestionConfirm,
     row = owned_question(db, project, question_id)
     if row.confirmed_answer:
         return question_board(db, project)
+    question = Question.model_validate(row.data)
     if body.suggestion:
-        answer = Question.model_validate(row.data).suggested_answer
+        answer = question.suggested_answer
         if answer != body.suggestion:
             raise HTTPException(409, "Предложенный ответ изменился. Откройте свежий результат.")
     else:
         answer = Answer(text=body.text.strip())
+    if question.requires_review and question.mentions:
+        row.data = question.model_copy(update={"requires_review": False}).model_dump(mode="json")
     row.confirmed_answer = answer.model_copy(update={"confirmed_at": datetime.now(UTC)}).model_dump(mode="json")
     db.commit()
     return question_board(db, project)
@@ -510,6 +514,7 @@ def my_tasks(db: Database, guest: Guest):
         due_on = deadline(action)
         tasks.append(AssignedTask(id=row.id, project=project.title, action=action.action, state=row.state, due_on=due_on,
                                   created_at=row.created_at, source_uploaded_at=first_source_upload(action.references(), uploads),
+                                  requires_review=action.requires_review,
                                   overdue=is_overdue(due_on, row.state, now.astimezone(ZoneInfo(project.timezone)).date())))
     return sorted(tasks, key=lambda task: (not task.overdue, task.due_on or date.max, task.action))
 
@@ -528,6 +533,8 @@ def project_runs(project_id: UUID, db: Database, guest: Guest):
     return [ProjectRun(
         id=job.id, step=job.step, status=job.status, attempts=job.attempts, created_at=job.created_at,
         finished_at=job.finished_at, overdue_count=len(job.result["overdue_ids"]) if job.step == "task_schedule" and job.result else None,
+        source_name=job.result.get("source_name") if job.step == "source_delete" and job.result else None,
+        invalidated_reviews=job.result.get("invalidated_reviews") if job.step == "source_delete" and job.result else None,
     ) for job in jobs]
 
 
@@ -651,7 +658,7 @@ def check_analysis_quota(db: Session, owner: UUID, added: int) -> None:
         return
     cutoff = datetime.now(UTC) - timedelta(hours=1)
     recent = select(func.count()).select_from(AnalysisJob).where(
-        AnalysisJob.created_at > cutoff, AnalysisJob.step != "task_schedule",
+        AnalysisJob.created_at > cutoff, AnalysisJob.step.not_in(NON_ANALYSIS_STEPS),
     )
     retired = select(func.count()).select_from(ResetAnalysisUsage).where(ResetAnalysisUsage.created_at > cutoff)
     owner_recent = recent.outerjoin(Document, Document.id == AnalysisJob.document_id).join(
@@ -741,6 +748,18 @@ async def upload(
     return await run_in_threadpool(
         store_upload, db, project, upload_key, name, content, source_kind, meeting_date or source_date(content),
     )
+
+
+@app.delete("/api/projects/{project_id}/documents/{document_id}", response_model=SourceDeletion, status_code=202)
+def remove_document(project_id: UUID, document_id: UUID, db: Database, guest: Guest):
+    db.execute(select(func.pg_advisory_xact_lock(3701692)))
+    project = owned_project(db, guest, project_id)
+    document = db.scalar(select(Document).where(Document.project_id == project.id, Document.id == document_id))
+    if document is None:
+        raise HTTPException(404, "Источник не найден в этом проекте.")
+    result = delete_project_source(db, project, document)
+    db.commit()
+    return result
 
 
 @app.get("/api/projects/{project_id}/documents/{document_id}", response_model=DocumentDetail)

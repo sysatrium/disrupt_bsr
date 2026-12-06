@@ -38,15 +38,18 @@ class MatchedAction(BaseModel):
     assignee: str | None
     due_quote: str | None
     date: date | None
-    evidence: DecisionEvidence
+    evidence: DecisionEvidence | None
     card: TaskCard | None
     mentions: list[DecisionEvidence] = Field(default_factory=list)
     origin: Literal["source", "source_finding", "question"] = "source"
+    requires_review: bool = False
 
     def references(self) -> list[DecisionEvidence]:
-        return [self.evidence, *self.mentions]
+        return [self.evidence, *self.mentions] if self.evidence else self.mentions
 
     def action_id(self) -> UUID:
+        if self.evidence is None:
+            raise ValueError("A task without a source keeps its stored ID.")
         key = ":".join(map(str, (self.evidence.line_from, self.evidence.line_to,
                                 action_key(self.action), action_key(self.assignee), action_key(self.due_quote))))
         return uuid5(self.evidence.document_id, key)
@@ -111,6 +114,8 @@ def distinct_evidence(references: list[DecisionEvidence]) -> list[DecisionEviden
 
 
 def is_actionable(task: MatchedAction) -> bool:
+    if task.evidence is None:
+        return False
     if task.origin == "question":
         return True
     if task.origin == "source_finding":
@@ -129,7 +134,7 @@ def add_source_tasks(result: TaskResult, sources: tuple[HistorySource, ...]) -> 
             title = finding.text.strip()[:280]
             if not title:
                 continue
-            existing = next((item for item in result.actions if item.date == source.day
+            existing = next((item for item in result.actions if item.evidence and item.date == source.day
                              and action_key(item.evidence.quote) == action_key(evidence.quote)), None)
             if existing:
                 existing.mentions = distinct_evidence([*existing.mentions, evidence])
