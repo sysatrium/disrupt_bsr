@@ -234,3 +234,10 @@ API и worker обновлены до `30fbcd1` для защиты карточ
 | --- | --- |
 | API и worker | `sha256:800ce92354e6c20f6c855ffac3588966a409e6810e526d530de57867d6cb5cd2` |
 | Web | `sha256:d8c36a73da73fe0ee8bce6e6340cc0a5c8ba0c52f62114e03b3a9b7115f3dd45` |
+
+6 декабря 2026 года опубликована сборка `22137cc` с таблицей протоколов. Перед обновлением сделана проверенная резервная копия `backups/before-s9-table.Vyg3KWQh`. Миграция `0011_minutes_delivery` сохранилась. Изменились только контейнеры API, worker и web Meeting Intelligence.
+
+| Сервис | Digest сборки с таблицей |
+| --- | --- |
+| API и worker | `sha256:70701865e168601404a33bcd3be1f248ee357fea3c64897f8896d18576a200b6` |
+| Web | `sha256:c975f140c97374e8b180b56dc46c06f67d96fbd73539b68320240b922d56ef02` |

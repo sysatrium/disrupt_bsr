@@ -8,8 +8,8 @@ import { copyPublishedMinutes } from './minutes-delivery';
 const meetingFormat = new Intl.DateTimeFormat('ru-RU', { dateStyle: 'medium', timeZone: 'UTC' });
 const STATUS: Record<MinutesListItem['status'], { label: string; tone: string }> = {
   processing: { label: 'В обработке', tone: 'neutral' },
-  review: { label: 'На согласовании', tone: 'proposed' },
-  ready: { label: 'Готов к согласованию', tone: 'proposed' },
+  review: { label: 'Есть правки', tone: 'proposed' },
+  ready: { label: 'Можно согласовать', tone: 'proposed' },
   approved: { label: 'Согласован', tone: 'confirmed' },
   empty: { label: 'Нет записей', tone: 'neutral' },
   failed: { label: 'Ошибка', tone: 'disputed' },
