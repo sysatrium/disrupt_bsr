@@ -133,4 +133,11 @@ sudo -n python3 -B stage_tls_certificate.py meetings.lumaraapp.ru \
 | `worker` | `c2406bc7f83a` | `sha256:a7a1b668cc9a3eea5a4bef0238fb569f136328c9e183df625077d41d7209d858` |
 | `web` | `5898494da6c5` | `sha256:8646a8d0c4a0787ff1b38038a4f02f4cbb5e1bc3757384e02ec6fd53953d5c8a` |
 
+6 декабря 2026 года для сбора поручений без CSV, объединения упоминаний и разметки источников собрана версия `b854e05ffa4a`. Миграция схемы для этой доработки не нужна. Предыдущие ссылки на образы сохранены в `backups/before-task-mentions.*`.
+
+| Сервис | Digest для сбора поручений |
+| --- | --- |
+| `api`, `worker` | `sha256:9503ef7c758f76995f2f18e0fa7fa5adf54278d78cdd877d373ab04dfe356e65` |
+| `web` | `sha256:f7a5de6f61c00aeaa99e9be9a3c07ea132027aca7ca7dc643f477c5a50f40d89` |
+
 [Полный маршрут проверки S4](../docs/DEVELOPMENT_PLAN.md#s4-поручения-и-утверждения)
