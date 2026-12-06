@@ -83,6 +83,16 @@ class ProjectClaim(Base):
     history: Mapped[list[dict]] = mapped_column(JSONB)
 
 
+class ProjectQuestion(Base):
+    __tablename__ = "project_questions"
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    project_id: Mapped[UUID] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    task_id: Mapped[UUID | None] = mapped_column(ForeignKey("project_tasks.id", ondelete="SET NULL"))
+    data: Mapped[dict] = mapped_column(JSONB)
+    confirmed_answer: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
+
+
 class MinutesReview(Base):
     __tablename__ = "minutes_reviews"
 
@@ -115,7 +125,7 @@ class AnalysisJob(Base):
         CheckConstraint(
             "(step = 'source' AND document_id IS NOT NULL AND project_id IS NULL AND review_id IS NULL "
             "AND history_version IS NULL AND snapshot IS NULL) OR "
-            "(step IN ('history', 'repeats', 'tasks', 'claims', 'claim_board', 'task_schedule') AND document_id IS NULL AND project_id IS NOT NULL AND review_id IS NULL "
+            "(step IN ('history', 'repeats', 'tasks', 'claims', 'claim_board', 'task_schedule', 'questions') AND document_id IS NULL AND project_id IS NOT NULL AND review_id IS NULL "
             "AND history_version IS NOT NULL AND snapshot IS NOT NULL) OR "
             "(step IN ('minutes_generate', 'minutes_check') AND document_id IS NULL AND project_id IS NOT NULL "
             "AND review_id IS NOT NULL AND history_version IS NULL AND snapshot IS NULL)",

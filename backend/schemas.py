@@ -74,6 +74,7 @@ class DocumentDetail(DocumentView):
     finished_at: datetime | None
     task_marks: list[TaskMark] = Field(default_factory=list)
     claim_marks: list[TaskMark] = Field(default_factory=list)
+    question_marks: list[TaskMark] = Field(default_factory=list)
     boards_pending: bool = False
 
 

@@ -9,7 +9,7 @@ type SourceNavigation = (id: string, fragment: string) => void;
 const DATE = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
 const DATE_TIME = new Intl.DateTimeFormat('ru-RU', { dateStyle: 'medium', timeStyle: 'short' });
 const ISSUE_LABELS = { missing: 'Нет карточки в CSV', overdue: 'Просрочено по CSV', stale: 'Давно без обновлений в CSV' };
-const TASK_SOURCE_KINDS = new Set<Source['kind']>(['note', 'minutes', 'transcript', 'decision', 'correspondence']);
+export const TASK_SOURCE_KINDS = new Set<Source['kind']>(['note', 'document', 'minutes', 'transcript', 'decision', 'correspondence']);
 const VERDICTS: Record<CheckedClaim['verdict'], { label: string; tone: string }> = {
   supported: { label: 'Подтверждено', tone: 'confirmed' },
   contradicted: { label: 'Противоречит', tone: 'disputed' },
@@ -22,7 +22,7 @@ export function displayDate(value: string) {
   return (value.length === 10 ? DATE : DATE_TIME).format(new Date(value));
 }
 
-function useCheck<T extends SnapshotCheck<unknown>>(key: string, read: ((signal: AbortSignal) => Promise<T>) | null, start: () => Promise<T>) {
+export function useCheck<T extends SnapshotCheck<unknown>>(key: string, read: ((signal: AbortSignal) => Promise<T>) | null, start: () => Promise<T>) {
   const [saved, setSaved] = useState<{ key: string; view: T } | null>(null);
   const [failure, setFailure] = useState<{ key: string; message: string } | null>(null);
   const [starting, setStarting] = useState<string | null>(null);
@@ -44,9 +44,10 @@ function useCheck<T extends SnapshotCheck<unknown>>(key: string, read: ((signal:
         const result = await readCheck(controller.signal);
         if (controller.signal.aborted) return;
         setSaved({ key, view: result });
+        setFailure(null);
         timer = setTimeout(poll, result.status === 'queued' || result.status === 'running' ? 1400 : 8000);
       } catch (error) {
-        if (!controller.signal.aborted) report(error);
+        if (!controller.signal.aborted) { report(error); timer = setTimeout(poll, 8000); }
       }
     }
     void poll();
@@ -68,7 +69,7 @@ function useCheck<T extends SnapshotCheck<unknown>>(key: string, read: ((signal:
   return { view, busy, problem, run, reload };
 }
 
-function CheckStatus({ busy, failed, outdated, partial, problem, reload }: {
+export function CheckStatus({ busy, failed, outdated, partial, problem, reload }: {
   busy: boolean; failed: boolean; outdated: boolean; partial: boolean; problem: string; reload: () => void;
 }) {
   return <>
@@ -146,21 +147,26 @@ export function Tasks({ projectId, sources, onSource }: { projectId: string; sou
   const { view, busy, problem, run, reload } = useCheck(`${projectId}-${sources.length}`, read, start);
   const [members, setMembers] = useState<Member[]>([]);
   const [teamProblem, setTeamProblem] = useState('');
-  const [state, setState] = useState('open');
+  const [state, setState] = useState(() => new URLSearchParams(location.search).has('source') ? 'all' : 'open');
   const [memberId, setMemberId] = useState('all');
   const [due, setDue] = useState('all');
+  const [sourceFilter, setSourceFilter] = useState(() => new URLSearchParams(location.search).get('source') ?? 'all');
   const actions = view?.result?.actions ?? [];
+  const sourcesWithTasks = new Set(actions.flatMap((action) => [action.evidence, ...action.mentions].map((item) => item.document_id)));
+  const sourceOrder = new Map(sources.map((source, position) => [source.id, position]));
+  const newest = (action: TaskAction) => Math.min(...[action.evidence, ...action.mentions].map((item) => sourceOrder.get(item.document_id) ?? sources.length));
   const mentionedAssignees = [...new Set(actions.flatMap((action) => !action.member_id && action.assignee ? [action.assignee] : []))]
     .sort((left, right) => left.localeCompare(right, 'ru'));
   const target = window.location.hash.slice(1);
   const visible = actions.filter((action) => {
-    if (target === `task-${action.id}` && state === 'open' && memberId === 'all' && due === 'all') return true;
+    if (target === `task-${action.id}` && state === 'open' && memberId === 'all' && due === 'all' && sourceFilter === 'all') return true;
     const stateMatches = state === 'all' || (state === 'open' ? ['new', 'in_progress'].includes(action.state) : action.state === state);
     const assigneeMatches = memberId === 'all' || (memberId === 'unassigned' && !action.member_id)
       || action.member_id === memberId || (!action.member_id && memberId === `source:${action.assignee}`);
     const dueMatches = due === 'all' || (due === 'overdue' ? action.overdue : Boolean(action.due_on) === (due === 'dated'));
-    return stateMatches && assigneeMatches && dueMatches;
-  }).sort((left, right) => Number(right.overdue) - Number(left.overdue) || right.issues.length - left.issues.length);
+    const sourceMatches = sourceFilter === 'all' || [action.evidence, ...action.mentions].some((item) => item.document_id === sourceFilter);
+    return stateMatches && assigneeMatches && dueMatches && sourceMatches;
+  }).sort((left, right) => Number(right.overdue) - Number(left.overdue) || right.issues.length - left.issues.length || newest(left) - newest(right));
   const marked = actions.filter((action) => action.issues.length || action.overdue);
   const registry = view?.registry_name ?? sources.find((source) => source.kind === 'task_register')?.name;
   const canCollect = sources.some((source) => TASK_SOURCE_KINDS.has(source.kind));
@@ -201,6 +207,11 @@ export function Tasks({ projectId, sources, onSource }: { projectId: string; sou
       <label>Срок<select value={due} onChange={(event) => setDue(event.target.value)}>
         <option value="all">Любой срок</option><option value="overdue">Просрочено</option>
         <option value="dated">Есть дата</option><option value="undated">Без даты</option>
+      </select></label>
+      <label>Источник<select value={sourceFilter} onChange={(event) => setSourceFilter(event.target.value)}>
+        <option value="all">Все источники</option>
+        {sources.filter((source) => sourcesWithTasks.has(source.id) || source.id === sourceFilter)
+          .map((source) => <option key={source.id} value={source.id}>{source.name}</option>)}
       </select></label>
     </div>}
     {actions.length > 0 && visible.length === 0 && <div className="panel decision-empty">По выбранным фильтрам поручений нет.</div>}
@@ -243,7 +254,7 @@ export function Claims({ projectId, sources, onSource }: { projectId: string; so
   const [verdict, setVerdict] = useState('all');
   const [sourceId, setSourceId] = useState('all');
   const [date, setDate] = useState('');
-  const canCheck = sources.some((source) => TASK_SOURCE_KINDS.has(source.kind) || source.kind === 'document');
+  const canCheck = sources.some((source) => TASK_SOURCE_KINDS.has(source.kind));
   const read = useCallback((signal: AbortSignal) => getClaimBoard(projectId, signal), [projectId]);
   const { view, busy, problem, run, reload } = useCheck(`${projectId}-${sources.length}`, read, () => startClaimBoard(projectId));
   const result = view?.result;

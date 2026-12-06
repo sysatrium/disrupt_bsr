@@ -1,6 +1,6 @@
 import { AlertTriangle, ArrowUpRight, CheckCircle2, History, LoaderCircle } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { getDecisionHistory } from './api';
+import { getDecisionHistory, retryDecisionHistory } from './api';
 import type { DecisionEvent, DecisionHistoryView, Evidence } from './api';
 
 const LABELS: Record<DecisionEvent['status'], string> = {
@@ -56,9 +56,12 @@ export function Decisions({ projectId, onSource }: {
         if (controller.signal.aborted) return;
         setView(result);
         setError('');
-        if (result.status === 'queued' || result.status === 'running') timer = setTimeout(read, 1400);
+        timer = setTimeout(read, result.status === 'queued' || result.status === 'running' ? 1400 : 8000);
       } catch (problem) {
-        if (!controller.signal.aborted) setError(problem instanceof Error ? problem.message : 'История пока недоступна.');
+        if (!controller.signal.aborted) {
+          setError(problem instanceof Error ? problem.message : 'История пока недоступна.');
+          timer = setTimeout(read, 8000);
+        }
       }
     }
     void read();
@@ -70,7 +73,11 @@ export function Decisions({ projectId, onSource }: {
     <div className="decision-heading"><span className="tile-icon"><History size={22} /></span><div><h2 id="decision-heading">История решений</h2><p>Договорённости, предложения и расхождения с опорой на исходные документы.</p></div></div>
     {error && <div className="alert" role="alert"><AlertTriangle size={17} /><div>{error} <button className="text-button" onClick={() => { setError(''); setRetry((stamp) => stamp + 1); }}>Повторить</button></div></div>}
     {(!view || busy) && !error && <div className="decision-notice" role="status"><LoaderCircle className="spin" size={18} />{busy ? 'Сверяем решения по источникам…' : 'Загружаем историю…'}{view?.from_previous_snapshot && ' Пока показана предыдущая версия.'}</div>}
-    {view?.status === 'failed' && <div className="alert" role="alert"><AlertTriangle size={17} /><div>Не удалось обновить историю. {view.from_previous_snapshot ? 'Показана последняя готовая версия.' : 'Исходные документы доступны во вкладке «Источники».'}</div></div>}
+    {view?.status === 'failed' && <div className="alert" role="alert"><AlertTriangle size={17} /><div>Не удалось обновить историю. {view.from_previous_snapshot ? 'Показана последняя готовая версия.' : 'Исходные документы доступны во вкладке «Источники».'}
+      <button className="text-button" onClick={async () => {
+        try { setView(await retryDecisionHistory(projectId)); setRetry((stamp) => stamp + 1); }
+        catch (problem) { setError(problem instanceof Error ? problem.message : 'История пока недоступна.'); }
+      }}>Повторить анализ</button></div></div>}
     {view?.status === 'idle' && <div className="panel decision-empty">Добавьте протокол или расшифровку, чтобы собрать историю.</div>}
     {view?.history?.partial && <div className="decision-notice">История собрана частично. Для проверки используйте полные тексты источников.</div>}
     {view?.status === 'complete' && view.history?.topics.length === 0 && <div className="panel decision-empty">В источниках пока нет решений с проверяемой цитатой.</div>}

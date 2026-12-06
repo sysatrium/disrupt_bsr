@@ -76,8 +76,8 @@ def test_new_checks_use_scoped_idempotent_snapshots_and_validate_registry():
             jobs = {str(job.id): job.snapshot for job in db.scalars(select(AnalysisJob).where(
                 AnalysisJob.project_id == UUID(project), AnalysisJob.step.in_(['tasks', 'claims']),
             ))}
-        assert jobs[tasks['run_id']] == [transcript, first_registry]
-        assert jobs[next_tasks['run_id']] == [transcript, second_registry]
+        assert jobs[tasks['run_id']] == [transcript, original, first_registry]
+        assert jobs[next_tasks['run_id']] == [transcript, original, second_registry]
         assert jobs[claims['run_id']] == [transcript, original]
 
 

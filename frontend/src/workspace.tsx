@@ -1,5 +1,5 @@
 import * as Dialog from '@radix-ui/react-dialog';
-import { ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUpRight, AudioLines, Check, ChevronRight, CircleAlert, ClipboardCheck, ClipboardList, FileText, Folder, FolderOpen, History, Layers3, ListRestart, LoaderCircle, Plus, ScanText, Settings, ShieldCheck, Sparkles, Upload, X } from 'lucide-react';
+import { ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUpRight, AudioLines, Check, ChevronRight, CircleAlert, CircleHelp, ClipboardCheck, ClipboardList, FileText, Folder, FolderOpen, History, Layers3, ListRestart, LoaderCircle, Plus, ScanText, Settings, ShieldCheck, Sparkles, Upload, X } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { addDemoMaterial, createProject, getProjectRuns, getProjects, getSource, getSources, resetDemo, startDemo, uploadSource } from './api';
@@ -8,6 +8,7 @@ import { Decisions } from './decisions';
 import { Minutes, Repeats } from './meeting-review';
 import { Claims, Tasks } from './project-checks';
 import { MyTasks, Team } from './team';
+import { Questions } from './questions';
 
 const STATUS_TEXT: Record<Status, string> = {
   queued: 'В очереди', running: 'Анализируется', complete: 'Готово', failed: 'Ошибка',
@@ -57,6 +58,7 @@ const WORKSPACE_TABS = [
   { section: 'repeats', label: 'Повторы', icon: ListRestart },
   { section: 'minutes', label: 'Протокол', icon: ClipboardCheck },
   { section: 'tasks', label: 'Поручения', icon: ClipboardList },
+  { section: 'questions', label: 'Открытые вопросы', icon: CircleHelp },
   { section: 'claims', label: 'Утверждения', icon: ShieldCheck },
   { section: 'settings', label: 'Настройки', icon: Settings },
   { section: 'runs', label: 'Журнал', icon: ListRestart },
@@ -158,7 +160,7 @@ export function App() {
   function navigate(projectId?: string, section?: WorkspaceSection, item?: string, fragment = '') {
     const target = routeTo(projectId, section, item, fragment);
     setResetProjectId('');
-    if (window.location.pathname + window.location.hash !== target) window.history.pushState(null, '', target);
+    if (window.location.pathname + window.location.search + window.location.hash !== target) window.history.pushState(null, '', target);
     setPage(route());
   }
 
@@ -409,7 +411,8 @@ function Workspace({ project, sourceId, section, reviewId, openSource, openSecti
     {section === 'repeats' && sources && <Repeats projectId={project.id} sourceCount={sources.filter((item) => ['note', 'minutes', 'transcript'].includes(item.kind)).length} onSource={openSource} />}
     {section === 'minutes' && sources && <Minutes projectId={project.id} sources={sources} reviewId={reviewId}
       openReview={(item) => openSection('minutes', item)} onSource={openSource} />}
-    {section === 'tasks' && sources && <Tasks projectId={project.id} sources={sources} onSource={openSource} />}
+    {section === 'tasks' && sources && <Tasks key={location.search} projectId={project.id} sources={sources} onSource={openSource} />}
+    {section === 'questions' && sources && <Questions key={location.search} projectId={project.id} sources={sources} onSource={openSource} />}
     {section === 'claims' && sources && <Claims projectId={project.id} sources={sources} onSource={openSource} />}
     {section === 'settings' && <Team projectId={project.id} />}
     {section === 'settings' && project.demo_package && <DemoResetPanel project={project} onReset={resetComplete} />}
@@ -434,6 +437,7 @@ function Workspace({ project, sourceId, section, reviewId, openSource, openSecti
 const RUN_STEPS: Record<string, string> = {
   source: 'Анализ источника', history: 'История решений', repeats: 'Повторы', tasks: 'Сбор и сверка поручений',
   claims: 'Проверка расшифровки', claim_board: 'Проверка утверждений', task_schedule: 'Плановая проверка сроков',
+  questions: 'Сбор открытых вопросов',
   minutes_generate: 'Черновик протокола', minutes_check: 'Сверка протокола',
 };
 
@@ -519,10 +523,13 @@ function SourcePanel({ projectId, sourceId }: { projectId: string; sourceId: str
   if (!source) return <div className="panel loading" role="status"><LoaderCircle className="spin" size={20} />Открываем источник…</div>;
   const isPending = source.status === 'queued' || source.status === 'running';
   const extracted = ['.docx', '.pptx', '.xls'].includes(sourceExtension(source.name));
+  const foundKinds = new Set(source.result?.findings.map((item) => item.kind));
   const marks = [...(source.task_marks ?? []).map((mark) => ({ ...mark, section: 'tasks', type: 'task', label: 'Поручение' })),
-    ...(source.claim_marks ?? []).map((mark) => ({ ...mark, section: 'claims', type: 'claim', label: 'Утверждение' }))];
+    ...(source.claim_marks ?? []).map((mark) => ({ ...mark, section: 'claims', type: 'claim', label: 'Утверждение' })),
+    ...(source.question_marks ?? []).map((mark) => ({ ...mark, section: 'questions', type: 'question', label: 'Открытый вопрос' }))];
   return <section className="panel" aria-label="Источник и анализ">
     <div className="panel-header"><div className="panel-heading"><span className="tile-icon"><FileText size={20} /></span><div><h2>{source.name}</h2><p>Загружен {dateLabel(source.created_at)}</p></div></div><Chip status={source.status} /></div>
+    {source.boards_pending && <div className="decision-notice" role="status">Обновляем списки проекта по этому источнику…</div>}
     <div className="view-switch" aria-label="Раздел источника">
       <button className={mode === 'result' ? 'active' : ''} aria-pressed={mode === 'result'} onClick={showResult}><Sparkles size={16} />Выводы</button>
       <button className={mode === 'source' ? 'active' : ''} aria-pressed={mode === 'source'} onClick={() => setMode('source')}><FileText size={16} />{extracted ? 'Извлечённый текст' : 'Исходный текст'}</button>
@@ -552,6 +559,11 @@ function SourcePanel({ projectId, sourceId }: { projectId: string; sourceId: str
         : source.failure === 'invalid_output' ? 'Не удалось подтвердить выводы DeepSeek.' : 'Анализ не завершился.'} Исходный текст сохранён.</Alert>}
       {source.status === 'complete' && <><div className="result-heading"><h3>Выводы по документу</h3><span><Check size={14} />{source.model ? 'Анализ DeepSeek' : 'Анализ завершён'}</span></div>
         {source.result?.partial && <div className="decision-notice">Частичный результат. Показаны выводы с проверенными цитатами.</div>}
+        {(foundKinds.has('action') || foundKinds.has('question') || foundKinds.has('decision')) && <nav className="source-result-links" aria-label="К результатам проекта">
+          {foundKinds.has('action') && <a className="text-button" href={`/projects/${projectId}/tasks?source=${sourceId}`}>Поручения из источника</a>}
+          {foundKinds.has('question') && <a className="text-button" href={`/projects/${projectId}/questions?source=${sourceId}`}>Вопросы из источника</a>}
+          {foundKinds.has('decision') && <a className="text-button" href={`/projects/${projectId}/decisions`}>Решения проекта</a>}
+        </nav>}
         {source.result?.findings.length ? <div className="findings">{source.result.findings.map((item, index) => <article className="finding" key={`${item.line_from}-${index}`}>
           <span className={`finding-kind ${item.kind}`}>{KIND_TEXT[item.kind]}</span><h4>{item.text}</h4>
           <blockquote>{item.quote}</blockquote>

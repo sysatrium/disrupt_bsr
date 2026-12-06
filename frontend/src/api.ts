@@ -36,6 +36,7 @@ export interface SourceDetail extends Source {
   finished_at: string | null;
   task_marks?: { action_id: string; title: string; line_from: number; line_to: number }[];
   claim_marks?: SourceDetail['task_marks'];
+  question_marks?: SourceDetail['task_marks'];
   boards_pending?: boolean;
 }
 
@@ -149,6 +150,24 @@ export type TasksView = SnapshotCheck<{
   partial: boolean;
 }> & { registry_name: string | null };
 
+export interface QuestionAnswer {
+  text: string;
+  evidence: Evidence | null;
+  confirmed_at: string | null;
+}
+
+export interface ProjectQuestion {
+  id: string;
+  question: string;
+  state: 'open' | 'waiting' | 'closed';
+  task_id: string | null;
+  mentions: Evidence[];
+  suggested_answer: QuestionAnswer | null;
+  confirmed_answer: QuestionAnswer | null;
+}
+
+export type QuestionsView = SnapshotCheck<{ questions: ProjectQuestion[]; partial: boolean }> & { tasks: TasksView['result'] };
+
 export interface CheckedClaim {
   assertion: string;
   verdict: 'supported' | 'contradicted' | 'insufficient_evidence';
@@ -240,6 +259,10 @@ export function getDecisionHistory(projectId: string, signal?: AbortSignal) {
   return request<DecisionHistoryView>(`/projects/${projectId}/decisions`, { signal });
 }
 
+export function retryDecisionHistory(projectId: string) {
+  return request<DecisionHistoryView>(`/projects/${projectId}/decisions`, { method: 'POST' });
+}
+
 export function getRepeats(projectId: string, signal?: AbortSignal) {
   return request<RepeatView>(`/projects/${projectId}/repeats`, { signal });
 }
@@ -250,6 +273,26 @@ export function startRepeats(projectId: string) {
 
 export function getTasks(projectId: string, signal?: AbortSignal) {
   return request<TasksView>(`/projects/${projectId}/tasks`, { signal });
+}
+
+export function getQuestions(projectId: string, signal?: AbortSignal) {
+  return request<QuestionsView>(`/projects/${projectId}/questions`, { signal });
+}
+
+export function startQuestions(projectId: string) {
+  return request<QuestionsView>(`/projects/${projectId}/questions`, { method: 'POST' });
+}
+
+export function setQuestionTask(projectId: string, questionId: string, data: { task_id?: string; title?: string }) {
+  return request<QuestionsView>(`/projects/${projectId}/questions/${questionId}/task`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data),
+  });
+}
+
+export function confirmQuestion(projectId: string, questionId: string, data: { text?: string; suggestion?: QuestionAnswer }) {
+  return request<QuestionsView>(`/projects/${projectId}/questions/${questionId}/confirm`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data),
+  });
 }
 
 export function startTasks(projectId: string) {

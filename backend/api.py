@@ -16,7 +16,7 @@ from demo.load_package import DemoPackage, load_demo_package
 
 from . import config
 from .claim_checks import ClaimsView
-from .db import AnalysisJob, Document, GuestSession, MinutesReview, Project, ProjectClaim, ProjectTask, ResetAnalysisUsage, SessionFactory, TeamMember
+from .db import AnalysisJob, Document, GuestSession, MinutesReview, Project, ProjectClaim, ProjectQuestion, ProjectTask, ResetAnalysisUsage, SessionFactory, TeamMember
 from .documents import SourceError, extract_text, source_extension, upload_limit
 from .history import HISTORY_KINDS, REPEAT_KINDS, history_view, queue_history, snapshot_ids, snapshot_jobs, snapshot_results, source_date
 from .minutes import MinutesCreate, MinutesSummary, MinutesView, MinutesVote
@@ -25,9 +25,10 @@ from .project_boards import (
     TeamMemberView, deadline, is_overdue, project_claim_board, project_task_report, queue_board_snapshot,
     queue_upload_boards, registry_for, source_marks, store_tasks, task_rows, task_snapshot,
 )
+from .questions import Answer, Question, QuestionConfirm, QuestionTaskCreate, QuestionsView, question_rows, questions_view
 from .repeats import RepeatView
 from .reviews import apply_change, draft_input, find_review, review_jobs, review_summary, review_view
-from .schemas import DecisionHistoryView, DemoReset, DocumentDetail, DocumentView, ProjectCreate, ProjectView, SourceKind
+from .schemas import DecisionHistoryView, DemoReset, DocumentDetail, DocumentView, ProjectCreate, ProjectView, SourceKind, TaskMark
 from .task_checks import TASK_RESULT_VERSION, MatchedAction, TaskResult, TasksView, evaluate_tasks, mark_task_mentions
 from .task_registry import read_registry
 
@@ -214,7 +215,7 @@ def reset_demo(project_id: UUID, body: DemoReset, db: Database, guest: Guest):
             AnalysisJob.created_at > cutoff, AnalysisJob.step != "task_schedule")
     db.execute(insert(ResetAnalysisUsage).from_select(["id", "owner_id", "created_at"], usage))
     # New documents and jobs get fresh IDs so a worker holding old inputs cannot publish.
-    for table in (AnalysisJob, MinutesReview, ProjectTask, ProjectClaim, TeamMember, Document):
+    for table in (AnalysisJob, MinutesReview, ProjectQuestion, ProjectTask, ProjectClaim, TeamMember, Document):
         db.execute(delete(table).where(table.project_id == project.id))
     project.generation += 1
     seed_demo(db, project, package)
@@ -225,6 +226,16 @@ def reset_demo(project_id: UUID, body: DemoReset, db: Database, guest: Guest):
 @app.get("/api/projects/{project_id}/decisions", response_model=DecisionHistoryView)
 def read_history(project_id: UUID, db: Database, guest: Guest):
     return history_view(db, owned_project(db, guest, project_id))
+
+
+@app.post("/api/projects/{project_id}/decisions", response_model=DecisionHistoryView, status_code=202)
+def retry_history(project_id: UUID, db: Database, guest: Guest):
+    project = owned_project(db, guest, project_id)
+    db.execute(select(func.pg_advisory_xact_lock(3701692)))
+    snapshot = snapshot_ids(db, project.id, HISTORY_KINDS)
+    if snapshot:
+        queue_project_check(db, project, "history", snapshot)
+    return history_view(db, project)
 
 
 @app.get("/api/projects/{project_id}/repeats", response_model=RepeatView)
@@ -261,15 +272,16 @@ def start_repeats(project_id: UUID, db: Database, guest: Guest):
 
 def tasks_view(db: Session, project: Project, registry: Document | None) -> TasksView:
     current, published = snapshot_results(db, project, "tasks")
-    if current is None:
-        return TasksView(status="idle", registry_name=registry.name if registry else None)
     snapshot = task_snapshot(db, project.id, registry)
     data = TaskResult.model_validate(published.result) if published else None
-    result = project_task_report(db, project, data, published.finished_at or published.created_at) if data else None
-    if data and not result.actions and data.actions:
-        result = evaluate_tasks(data, datetime.now(UTC), project.timezone, project.stale_after_days)
+    now = datetime.now(UTC)
+    result = project_task_report(db, project, data or TaskResult(actions=[]),
+                                 published.finished_at or published.created_at if published else now)
+    if data and data.actions and not any(action.origin == "source" for action in result.actions):
+        result.actions.extend(evaluate_tasks(data, now, project.timezone, project.stale_after_days).actions)
     return TasksView(
-        status=current.status, run_id=current.id, result=result, registry_name=registry.name if registry else None,
+        status=current.status if current else "idle", run_id=current.id if current else None,
+        result=result if published or result.actions else None, registry_name=registry.name if registry else None,
         outdated=bool(published and data and (published.snapshot != snapshot or data.schema_version < TASK_RESULT_VERSION)),
     )
 
@@ -302,7 +314,7 @@ def start_tasks(project_id: UUID, db: Database, guest: Guest):
     registry = registry_for(db, project.id)
     snapshot = task_snapshot(db, project.id, registry)
     if not snapshot:
-        raise HTTPException(422, "Добавьте расшифровку, заметку, протокол, решение или переписку.")
+        raise HTTPException(422, "Добавьте расшифровку, протокол, заметку или другой источник с поручениями.")
     queue_project_check(db, project, "tasks", snapshot, schema_version=TASK_RESULT_VERSION)
     return tasks_view(db, project, registry)
 
@@ -311,11 +323,7 @@ def start_tasks(project_id: UUID, db: Database, guest: Guest):
 def update_task(project_id: UUID, task_id: UUID, body: TaskUpdate, db: Database, guest: Guest):
     project = owned_project(db, guest, project_id)
     db.execute(select(func.pg_advisory_xact_lock(3701692)))
-    if not task_rows(db, project.id):
-        _, published = snapshot_results(db, project, "tasks")
-        if published:
-            store_tasks(db, project.id, TaskResult.model_validate(published.result))
-            db.flush()
+    hydrate_legacy_tasks(db, project)
     task = db.scalar(select(ProjectTask).where(ProjectTask.id == task_id, ProjectTask.project_id == project.id))
     if not task:
         raise HTTPException(404, "Поручение не найдено.")
@@ -329,6 +337,89 @@ def update_task(project_id: UUID, task_id: UUID, body: TaskUpdate, db: Database,
         task.member_id = body.member_id
     db.commit()
     return tasks_view(db, project, registry_for(db, project.id))
+
+
+def hydrate_legacy_tasks(db: Session, project: Project) -> None:
+    if not any(row.data.get("origin") != "question" for row in task_rows(db, project.id)):
+        _, published = snapshot_results(db, project, "tasks")
+        if published:
+            store_tasks(db, project.id, TaskResult.model_validate(published.result))
+            db.flush()
+
+
+def question_board(db: Session, project: Project) -> QuestionsView:
+    return questions_view(db, project, tasks_view(db, project, registry_for(db, project.id)).result)
+
+
+def owned_question(db: Session, project: Project, question_id: UUID) -> ProjectQuestion:
+    row = db.scalar(select(ProjectQuestion).where(ProjectQuestion.project_id == project.id, ProjectQuestion.id == question_id))
+    if row is None:
+        raise HTTPException(404, "Вопрос не найден.")
+    return row
+
+
+@app.get("/api/projects/{project_id}/questions", response_model=QuestionsView)
+def read_questions(project_id: UUID, db: Database, guest: Guest):
+    return question_board(db, owned_project(db, guest, project_id))
+
+
+@app.post("/api/projects/{project_id}/questions", response_model=QuestionsView, status_code=202)
+def start_questions(project_id: UUID, db: Database, guest: Guest):
+    project = owned_project(db, guest, project_id)
+    db.execute(select(func.pg_advisory_xact_lock(3701692)))
+    snapshot = snapshot_ids(db, project.id, HISTORY_KINDS)
+    if not snapshot:
+        raise HTTPException(422, "Добавьте источник для сбора вопросов.")
+    queue_project_check(db, project, "questions", snapshot)
+    return question_board(db, project)
+
+
+@app.post("/api/projects/{project_id}/questions/{question_id}/task", response_model=QuestionsView)
+def set_question_task(project_id: UUID, question_id: UUID, body: QuestionTaskCreate, db: Database, guest: Guest):
+    project = owned_project(db, guest, project_id)
+    db.execute(select(func.pg_advisory_xact_lock(3701692)))
+    row = owned_question(db, project, question_id)
+    if row.task_id:
+        if body.task_id is None or body.task_id == row.task_id:
+            return question_board(db, project)
+        raise HTTPException(409, "У вопроса уже есть связанное поручение.")
+    if row.confirmed_answer:
+        raise HTTPException(409, "Ответ на этот вопрос уже подтверждён.")
+    if body.task_id:
+        hydrate_legacy_tasks(db, project)
+        task = db.scalar(select(ProjectTask).where(ProjectTask.id == body.task_id, ProjectTask.project_id == project.id))
+        if task is None:
+            raise HTTPException(404, "Поручение не найдено.")
+    else:
+        question = Question.model_validate(row.data)
+        title = (body.title or "").strip() or f"Уточнить: {question.question}"[:280]
+        primary, *mentions = question.mentions
+        data = MatchedAction(action=title, assignee=None, due_quote=None, date=None, evidence=primary,
+                             mentions=mentions, card=None, origin="question")
+        task = ProjectTask(project_id=project.id, data=data.model_dump(mode="json"))
+        db.add(task)
+        db.flush()
+    row.task_id = task.id
+    db.commit()
+    return question_board(db, project)
+
+
+@app.post("/api/projects/{project_id}/questions/{question_id}/confirm", response_model=QuestionsView)
+def confirm_question(project_id: UUID, question_id: UUID, body: QuestionConfirm, db: Database, guest: Guest):
+    project = owned_project(db, guest, project_id)
+    db.execute(select(func.pg_advisory_xact_lock(3701692)))
+    row = owned_question(db, project, question_id)
+    if row.confirmed_answer:
+        return question_board(db, project)
+    if body.suggestion:
+        answer = Question.model_validate(row.data).suggested_answer
+        if answer != body.suggestion:
+            raise HTTPException(409, "Предложенный ответ изменился. Откройте свежий результат.")
+    else:
+        answer = Answer(text=body.text.strip())
+    row.confirmed_answer = answer.model_copy(update={"confirmed_at": datetime.now(UTC)}).model_dump(mode="json")
+    db.commit()
+    return question_board(db, project)
 
 
 def team_view(member: TeamMember) -> TeamMemberView:
@@ -659,9 +750,15 @@ def get_document(project_id: UUID, document_id: UUID, db: Database, guest: Guest
         marks = mark_task_mentions(TaskResult.model_validate(checked.result), document.id)
     current_task, _ = snapshot_results(db, project, "tasks")
     current_claim, _ = snapshot_results(db, project, "claim_board")
+    current_history, _ = snapshot_results(db, project, "history")
+    current_questions, _ = snapshot_results(db, project, "questions")
+    question_marks = [TaskMark(action_id=question.id, title=question.data["question"], line_from=ref.line_from, line_to=ref.line_to)
+                      for question in question_rows(db, project.id) for ref in Question.model_validate(question.data).mentions
+                      if ref.document_id == document.id]
     return DocumentDetail(
         **document_view(document, job).model_dump(), content=document.content, run_id=job.id,
         model=job.model, failure=job.failure, result=job.result, finished_at=job.finished_at,
-        task_marks=marks, claim_marks=source_marks(db, project.id, document.id, claims=True),
-        boards_pending=any(item and item.status in {"queued", "running"} for item in (current_task, current_claim)),
+        task_marks=marks, claim_marks=source_marks(db, project.id, document.id, claims=True), question_marks=question_marks,
+        boards_pending=any(item and item.status in {"queued", "running"} and str(document.id) in (item.snapshot or [])
+                           for item in (current_task, current_claim, current_history, current_questions)),
     )

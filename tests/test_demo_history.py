@@ -8,7 +8,7 @@ from sqlalchemy import select
 
 from backend import config
 from backend.api import app, store_upload
-from backend.db import AnalysisJob, Project, ProjectClaim, ProjectTask, ResetAnalysisUsage, SessionFactory
+from backend.db import AnalysisJob, Project, ProjectClaim, ProjectQuestion, ProjectTask, ResetAnalysisUsage, SessionFactory
 from backend.decisions import HistoryDraft, HistorySource, build_history, prepare_history
 from backend.schemas import DecisionHistory
 from backend.worker import ClaimedJob, publish
@@ -107,7 +107,8 @@ def test_reset_replaces_one_demo_generation_and_old_jobs_cannot_publish(monkeypa
             run.status, run.attempts = "running", 1
             claim = ClaimedJob(run.id, 1, None, step="history")
             db.add_all([ProjectTask(project_id=UUID(project["id"]), member_id=UUID(member["id"]), data={}),
-                        ProjectClaim(project_id=UUID(project["id"]), data={}, history=[])])
+                        ProjectClaim(project_id=UUID(project["id"]), data={}, history=[]),
+                        ProjectQuestion(project_id=UUID(project["id"]), data={})])
 
         with SessionFactory() as stale_session:
             stale_project = stale_session.get(Project, UUID(project["id"]))
@@ -137,7 +138,7 @@ def test_reset_replaces_one_demo_generation_and_old_jobs_cannot_publish(monkeypa
         with SessionFactory() as db:
             assert db.get(AnalysisJob, claim.id) is None
             assert db.get(ResetAnalysisUsage, claim.id) is not None
-            for table in (ProjectTask, ProjectClaim):
+            for table in (ProjectTask, ProjectClaim, ProjectQuestion):
                 assert db.scalar(select(table).where(table.project_id == UUID(project["id"]))) is None
 
 
@@ -147,10 +148,10 @@ def test_reset_respects_analysis_quota_and_preserves_state_on_failure(monkeypatc
         project = guest.post("/api/projects/demo", headers={"Idempotency-Key": str(uuid4())}).json()
         url = f"/api/projects/{project['id']}"
         docs = guest.get(f"{url}/documents").json()
-        monkeypatch.setattr(config, "HOURLY_ANALYSES_PER_SESSION", 17)
+        monkeypatch.setattr(config, "HOURLY_ANALYSES_PER_SESSION", 19)
         assert guest.post(f"{url}/demo-reset", json={"generation": 1}).status_code == 429
         assert guest.get(f"{url}/documents").json() == docs
-        monkeypatch.setattr(config, "HOURLY_ANALYSES_PER_SESSION", 18)
+        monkeypatch.setattr(config, "HOURLY_ANALYSES_PER_SESSION", 20)
         assert guest.post(f"{url}/demo-reset", json={"generation": 1}).status_code == 200
         assert guest.post(f"{url}/demo-reset", json={"generation": 2}).status_code == 429
 
@@ -203,8 +204,8 @@ def test_analysis_caps_can_be_disabled_independently(monkeypatch):
         assert start_demo().status_code == 429
 
         monkeypatch.setattr(config, "HOURLY_ANALYSES", 0)
-        # Six source analyses plus history, tasks and claims for each demo.
-        monkeypatch.setattr(config, "HOURLY_ANALYSES_PER_SESSION", 18)
+        # Six source analyses plus history, tasks, claims and questions for each demo.
+        monkeypatch.setattr(config, "HOURLY_ANALYSES_PER_SESSION", 20)
         assert [start_demo().status_code for _ in range(3)] == [201, 201, 429]
 
         monkeypatch.setattr(config, "HOURLY_ANALYSES_PER_SESSION", 0)

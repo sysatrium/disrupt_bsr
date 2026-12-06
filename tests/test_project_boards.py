@@ -8,9 +8,11 @@ from sqlalchemy import select
 from backend.api import app
 from backend.claim_checks import BoardClaimsDraft, ground_board_claims
 from backend.db import AnalysisJob, SessionFactory
-from backend.decisions import HistorySource, prepare_history
+from backend.decisions import HistorySource, add_source_decisions, prepare_history
 from backend.project_boards import queue_scheduled_tasks, scheduled_tasks
-from backend.task_checks import TaskDraft, TaskInputs, ground_actions
+from backend.questions import QuestionsDraft, ground_questions
+from backend.schemas import DecisionHistory, Finding
+from backend.task_checks import TaskDraft, TaskInputs, TaskResult, add_source_tasks, ground_actions
 from backend.worker import ClaimedJob, publish
 
 
@@ -119,6 +121,70 @@ def test_demo_owner_can_assign_to_their_session_without_an_invitation():
         owner.patch(path, json={'member_id': vera['id']}).raise_for_status()
         assert owner.get('/api/my-tasks').json() == []
         assert [item['id'] for item in participant.get('/api/my-tasks').json()] == [card['id']]
+
+
+def test_open_questions_group_mentions_and_only_close_when_answer_is_confirmed():
+    with TestClient(app) as owner, TestClient(app) as outsider:
+        project, _ = project_for(owner)
+        outsider.get('/api/projects').raise_for_status()
+        first = upload(owner, project, 'question.txt', 'transcript', 'Кто утверждает смены поддержки?', date(2026, 12, 1))
+        initial = owner.get(f'{project}/questions').json()
+        assert initial['status'] == 'queued'
+        one = {'question': 'Кто утверждает смены поддержки?', 'mentions': [{'source': 1, 'line_from': 1, 'line_to': 1}]}
+        finish(initial['run_id'], ground_questions(QuestionsDraft.model_validate({'questions': [one]}), prepare_history((first,))))
+        question = owner.get(f'{project}/questions').json()['result']['questions'][0]
+        path = f"{project}/questions/{question['id']}"
+        assert question['state'] == 'open'
+        assert outsider.get(f'{project}/questions').status_code == 404
+        assert owner.post(f'{path}/confirm', json={}).status_code == 422
+        linked = owner.post(f'{path}/task', json={}).json()['result']['questions'][0]
+        assert linked['state'] == 'waiting'
+        task_id = linked['task_id']
+        assert owner.post(f'{path}/task', json={}).json()['result']['questions'][0]['task_id'] == task_id
+        assert owner.get(f'{project}/tasks').json()['result']['actions'][0]['id'] == task_id
+        owner.patch(f'{project}/tasks/{task_id}', json={'state': 'done'}).raise_for_status()
+        assert owner.get(f'{project}/questions').json()['result']['questions'][0]['state'] == 'waiting'
+
+        second = upload(owner, project, 'followup.txt', 'note', 'Кто согласовывает график смен поддержки?', date(2026, 12, 2))
+        answer = upload(owner, project, 'approval.txt', 'decision', 'Смены поддержки утверждает Марина.', date(2026, 12, 3))
+        run = owner.get(f'{project}/questions').json()['run_id']
+        combined = {**one, 'question': 'Кто согласовывает график смен поддержки?',
+                    'mentions': [*one['mentions'], {'source': 2, 'line_from': 1, 'line_to': 1}],
+                    'answer': {'source': 3, 'line_from': 1, 'line_to': 1, 'answer': answer.content}}
+        finish(run, ground_questions(QuestionsDraft.model_validate({'questions': [combined]}), prepare_history((first, second, answer))))
+        result = owner.get(f'{project}/questions').json()['result']['questions']
+        assert len(result) == 1 and (result[0]['id'], result[0]['state']) == (question['id'], 'waiting')
+        assert len(result[0]['mentions']) == 2
+        assert owner.get(f'{project}/documents/{second.document_id}').json()['question_marks'][0]['action_id'] == question['id']
+        suggestion = result[0]['suggested_answer']
+        assert owner.post(f'{path}/confirm', json={'suggestion': {**suggestion, 'text': 'Другой ответ'}}).status_code == 409
+        closed = owner.post(f'{path}/confirm', json={'suggestion': suggestion}).json()['result']['questions'][0]
+        assert closed['state'] == 'closed' and closed['confirmed_answer']['text'] == answer.content
+
+        another = upload(owner, project, 'more.txt', 'transcript', 'Кто утверждает смены поддержки?\nГде храним шаблон плана?', date(2026, 12, 4))
+        run = owner.get(f'{project}/questions').json()['run_id']
+        new = {'question': 'Где храним шаблон плана?', 'mentions': [{'source': 4, 'line_from': 2, 'line_to': 2}]}
+        output = QuestionsDraft.model_validate({'questions': [combined, new]})
+        finish(run, ground_questions(output, prepare_history((first, second, answer, another))))
+        current = owner.get(f'{project}/questions').json()['result']['questions']
+        assert next(item for item in current if item['id'] == question['id'])['confirmed_answer'] == closed['confirmed_answer']
+        other = next(item for item in current if item['id'] != question['id'])
+        other_path = f"{project}/questions/{other['id']}"
+        result = owner.post(f'{other_path}/task', json={'task_id': task_id}).json()['result']['questions']
+        assert next(item for item in result if item['id'] == other['id'])['task_id'] == task_id
+        owner.post(f'{other_path}/confirm', json={'text': 'В папке проекта'}).raise_for_status()
+
+
+def test_verified_source_actions_and_decisions_fill_gaps_without_using_a_question_as_a_task():
+    lines = ['Вера, собери сводку отклонений.', 'Согласовали ежедневный отчёт до 17:00.', 'Кто отвечает за отчёт?']
+    findings = tuple(Finding(kind=kind, text=quote, line_from=index, line_to=index, quote=quote)
+                     for index, (kind, quote) in enumerate(zip(['action', 'decision', 'question'], lines, strict=True), 1))
+    source = HistorySource(uuid4(), 'meeting.txt', 'transcript', date(2026, 12, 1), '\n'.join(lines), findings)
+    actions = add_source_tasks(TaskResult(actions=[]), (source,))
+    assert len(actions.actions) == 1 and actions.actions[0].evidence.line_from == 1
+    assert len(add_source_tasks(actions, (source,)).actions) == 1
+    history = add_source_decisions(DecisionHistory(topics=[]), (source,))
+    assert len(history.topics) == 1 and history.topics[0].current.evidence.line_from == 2
 
 
 def verdict_result(sources, verdict, *, mentions=(), witnesses=()):

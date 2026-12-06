@@ -9,14 +9,15 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from .claim_checks import BoardClaim, BoardClaimsResult, Verdict, claim_fact_key, is_current_action
-from .db import AnalysisJob, Document, Project, ProjectClaim, ProjectTask, TeamMember
+from .db import AnalysisJob, Document, Project, ProjectClaim, ProjectQuestion, ProjectTask, TeamMember
 from .history import HISTORY_KINDS, MONTHS, snapshot_ids, snapshot_jobs, snapshot_results
+from .questions import Question, QuestionsResult, question_rows
 from .schemas import DecisionEvidence, Status, TaskMark
-from .task_checks import MatchedAction, ReviewedAction, TaskReport, TaskResult, action_key, distinct_evidence
+from .task_checks import TASK_RESULT_VERSION, MatchedAction, ReviewedAction, TaskReport, TaskResult, action_key, distinct_evidence
 from .task_registry import task_issues
 
 
-TASK_SOURCES = {"note", "minutes", "transcript", "decision", "correspondence"}
+TASK_SOURCES = HISTORY_KINDS
 TaskState = Literal["new", "in_progress", "done", "cancelled"]
 OPEN_STATES = {"new", "in_progress"}
 
@@ -104,7 +105,8 @@ def queue_board_snapshot(db: Session, project: Project, step: str, ids: list[str
         return
     latest = db.scalar(snapshot_jobs(project, step).limit(1).with_for_update())
     if latest and latest.snapshot == ids and latest.status != "failed":
-        return
+        if step != "tasks" or latest.status != "complete" or (latest.result or {}).get("schema_version", 1) >= TASK_RESULT_VERSION:
+            return
     if automatic and latest and latest.status == "queued" and latest.attempts == 0:
         latest.snapshot = ids
         return
@@ -116,7 +118,9 @@ def queue_upload_boards(db: Session, project: Project, kind: str) -> None:
     if kind in TASK_SOURCES or kind == "task_register":
         queue_board_snapshot(db, project, "tasks", task_snapshot(db, project.id, registry_for(db, project.id)), automatic=True)
     if kind in HISTORY_KINDS:
-        queue_board_snapshot(db, project, "claim_board", snapshot_ids(db, project.id, HISTORY_KINDS), automatic=True)
+        snapshot = snapshot_ids(db, project.id, HISTORY_KINDS)
+        queue_board_snapshot(db, project, "claim_board", snapshot, automatic=True)
+        queue_board_snapshot(db, project, "questions", snapshot, automatic=True)
 
 
 def task_rows(db: Session, project_id: UUID) -> list[ProjectTask]:
@@ -149,7 +153,8 @@ def task_fingerprint(task: MatchedAction):
 
 
 def store_tasks(db: Session, project_id: UUID, result: TaskResult) -> None:
-    available = [(row, MatchedAction.model_validate(row.data)) for row in task_rows(db, project_id)]
+    available = [(row, MatchedAction.model_validate(row.data)) for row in task_rows(db, project_id)
+                 if row.data.get("origin") != "question"]
     used = set()
     for action in result.actions:
         matched = find_existing(action, [(row, stored) for row, stored in available if row.id not in used], task_fingerprint)
@@ -167,6 +172,23 @@ def store_tasks(db: Session, project_id: UUID, result: TaskResult) -> None:
     for row, previous in available:
         if row.id not in used and previous.card and previous.card.evidence.document_id != result.registry_id:
             row.data = previous.model_copy(update={"card": None}).model_dump(mode="json")
+
+
+def store_questions(db: Session, project_id: UUID, result: QuestionsResult) -> None:
+    available = [(row, Question.model_validate(row.data)) for row in question_rows(db, project_id)]
+    for question in result.questions:
+        matched = find_existing(question, available, lambda item: action_key(item.question))
+        if matched:
+            row, previous = matched
+            available.remove(matched)
+            question = question.model_copy(update={
+                "question": previous.question,
+                "mentions": distinct_evidence([*previous.mentions, *question.mentions]),
+                "suggested_answer": question.suggested_answer or previous.suggested_answer,
+            })
+            row.data = question.model_dump(mode="json")
+        else:
+            db.add(ProjectQuestion(project_id=project_id, data=question.model_dump(mode="json")))
 
 
 def store_claims(db: Session, project_id: UUID, run_id: UUID, now: datetime, result: BoardClaimsResult) -> None:
@@ -236,7 +258,7 @@ def project_task_report(db: Session, project: Project, result: TaskResult, check
         actions.append(ReviewedAction(
             **data.model_dump(), id=row.id, state=row.state, member_id=row.member_id, member_name=names.get(row.member_id),
             due_on=due_on, overdue=is_overdue(due_on, row.state, now.astimezone(timezone).date()),
-            issues=task_issues(data.card, now, timezone, project.stale_after_days) if result.registry_id else [],
+            issues=task_issues(data.card, now, timezone, project.stale_after_days) if result.registry_id and data.origin == "source" else [],
         ))
     return TaskReport(actions=actions, registry_id=result.registry_id, registry_name=result.registry_name,
                       partial=result.partial, checked_at=checked_at)

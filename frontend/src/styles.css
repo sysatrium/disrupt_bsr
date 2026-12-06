@@ -322,6 +322,12 @@ button svg, a svg { flex: none; }
 .team-list li + li { border-top: 1px solid var(--border); }
 .team-list p { color: var(--muted); font-size: 13px; }
 .assigned-card { margin-bottom: 12px; }
+.question-actions, .source-result-links { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px 14px; }
+.question-actions .board-filters { margin: 0; }
+.question-answer { display: grid; justify-items: start; gap: 8px; padding-top: 12px; border-top: 1px solid var(--border); }
+.question-answer label { font-size: 13px; font-weight: 650; }
+.question-answer textarea { width: 100%; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--ink); font: inherit; resize: vertical; }
+.source-result-links { margin: 10px 0; }
 .demo-reset-panel { margin-top: 16px; padding: 18px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
 .demo-reset-panel h2 { font-size: 17px; }
 .demo-reset-panel p { color: var(--muted); font-size: 13px; }
