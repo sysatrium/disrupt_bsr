@@ -253,9 +253,21 @@ button svg, a svg { flex: none; }
 .review-citation blockquote { margin: 0 0 6px; border-left: 3px solid #ded5fc; padding-left: 9px; color: var(--muted); font-size: 13px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
 .review-picker, .review-field { display: grid; gap: 5px; font-size: 12px; font-weight: 700; min-width: 0; }
 .review-picker { max-width: min(100%, 410px); }
-.review-picker select, .review-form select { min-width: 0; max-width: 100%; color: var(--ink); background: white; border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; min-height: 40px; }
-.review-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); gap: 12px; align-items: end; padding: 14px; }
-.review-form .button { justify-self: start; }
+.review-picker select, .minutes-form select { min-width: 0; max-width: 100%; color: var(--ink); background: white; border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; min-height: 40px; }
+.minutes-form, .minutes-form-fields { display: grid; gap: 12px; }
+.minutes-form-fields { min-width: 0; margin: 0; padding: 0; border: 0; }
+.minutes-form-fields legend { margin-bottom: 6px; padding: 0; font-weight: 750; }
+.minutes-form-fields > .text-button { justify-self: start; }
+.minutes-source-options { max-height: 210px; overflow: auto; border: 1px solid var(--border); border-radius: 9px; }
+.minutes-source-options label { display: flex; align-items: center; gap: 10px; min-height: 42px; padding: 7px 10px; cursor: pointer; }
+.minutes-source-options label + label { border-top: 1px solid var(--border); }
+.minutes-source-options label:hover { background: #f7f5ff; }
+.minutes-source-options input { flex: none; width: 18px; height: 18px; accent-color: var(--accent); }
+.minutes-source-options span { min-width: 0; overflow-wrap: anywhere; }
+.minutes-source-options small { display: block; color: var(--muted); }
+.minutes-other-sources summary { margin-bottom: 6px; color: var(--muted); font-size: 13px; cursor: pointer; }
+.minutes-form-note { margin: 0; color: var(--muted); font-size: 13px; }
+.minutes-form-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
 .review-steps { display: flex; flex-wrap: wrap; gap: 7px; color: var(--muted); }
 .review-steps span { padding: 6px 9px; background: #f1edfc; border-radius: 7px; font-size: 12px; font-weight: 700; }
 .review-layout { display: grid; grid-template-columns: minmax(0, .82fr) minmax(0, 1.18fr); align-items: start; gap: 13px; }

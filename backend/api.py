@@ -19,7 +19,7 @@ from .claim_checks import ClaimsView
 from .db import AnalysisJob, Document, GuestSession, MinutesReview, MinutesShare, Project, ProjectClaim, ProjectQuestion, ProjectTask, ResetAnalysisUsage, SessionFactory, TeamMember
 from .documents import SourceError, extract_text, source_extension, upload_limit
 from .history import CLAIM_SOURCES, HISTORY_KINDS, REPEAT_KINDS, first_source_upload, history_view, queue_history, snapshot_ids, snapshot_jobs, snapshot_results, source_date, source_upload_times
-from .minutes import MinutesCreate, MinutesSummary, MinutesView, MinutesVote
+from .minutes import MinutesBatch, MinutesCreate, MinutesSummary, MinutesView, MinutesVote
 from .minutes_delivery import MinutesDelivery, MinutesFinalize, MinutesShareToken, PublishedMinutes, build_publication, finalize_minutes, require_finalized
 from .project_boards import (
     TASK_SOURCES, AssignedTask, ClaimBoardView, InvitationAccept, InvitationView, ProjectRun, TaskUpdate, TeamMemberCreate,
@@ -588,11 +588,9 @@ def list_minutes(project_id: UUID, db: Database, guest: Guest):
     ).order_by(MinutesReview.created_at.desc(), MinutesReview.id))]
 
 
-@app.post("/api/projects/{project_id}/minutes", response_model=MinutesView, status_code=202)
-def start_minutes(project_id: UUID, body: MinutesCreate, db: Database, guest: Guest):
-    project = owned_project(db, guest, project_id)
-    db.execute(select(func.pg_advisory_xact_lock(3701692)))
-    transcript = draft_input(db, project.id, body.transcript_id, "transcript")
+def prepare_minutes(db: Session, project: Project, body: MinutesCreate) -> MinutesReview:
+    transcript_kinds = ("transcript", "note", "document") if body.use_source_as_transcript else ("transcript",)
+    transcript = draft_input(db, project.id, body.transcript_id, *transcript_kinds)
     draft = draft_input(db, project.id, body.draft_document_id, "minutes_draft") if body.draft_document_id else None
     if draft and draft.meeting_date and transcript.meeting_date and draft.meeting_date != transcript.meeting_date:
         raise HTTPException(422, "У расшифровки и черновика указаны разные даты встречи.")
@@ -601,8 +599,8 @@ def start_minutes(project_id: UUID, body: MinutesCreate, db: Database, guest: Gu
         MinutesReview.draft_document_id == body.draft_document_id,
     ).order_by(MinutesReview.created_at.desc()).limit(1))
     if previous and all(job.status != "failed" for job in review_jobs(db, previous.id).values()):
-        return review_view(db, previous)
-    check_analysis_quota(db, guest.id, 1 if draft else 2)
+        return previous
+    check_analysis_quota(db, project.owner_id, 1 if draft else 2)
     review = MinutesReview(
         project_id=project.id, transcript_id=transcript.id, draft_document_id=body.draft_document_id,
         version=1 if draft else 0, draft=draft.content.split("\n") if draft else None,
@@ -612,8 +610,28 @@ def start_minutes(project_id: UUID, body: MinutesCreate, db: Database, guest: Gu
     if draft is None:
         db.add(AnalysisJob(project_id=project.id, review_id=review.id, step="minutes_generate"))
     db.add(AnalysisJob(project_id=project.id, review_id=review.id, step="minutes_check"))
+    db.flush()
+    return review
+
+
+@app.post("/api/projects/{project_id}/minutes", response_model=MinutesView, status_code=202)
+def start_minutes(project_id: UUID, body: MinutesCreate, db: Database, guest: Guest):
+    project = owned_project(db, guest, project_id)
+    db.execute(select(func.pg_advisory_xact_lock(3701692)))
+    review = prepare_minutes(db, project, body)
     db.commit()
     return review_view(db, review)
+
+
+@app.post("/api/projects/{project_id}/minutes/batch", response_model=list[MinutesSummary], status_code=202)
+def start_minutes_batch(project_id: UUID, body: MinutesBatch, db: Database, guest: Guest):
+    project = owned_project(db, guest, project_id)
+    if len({item.transcript_id for item in body.items}) != len(body.items):
+        raise HTTPException(422, "Выберите каждую расшифровку один раз.")
+    db.execute(select(func.pg_advisory_xact_lock(3701692)))
+    reviews = [prepare_minutes(db, project, item) for item in body.items]
+    db.commit()
+    return [review_summary(review) for review in reviews]
 
 
 @app.get("/api/projects/{project_id}/minutes/{review_id}", response_model=MinutesView)

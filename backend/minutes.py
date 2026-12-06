@@ -9,6 +9,7 @@ from pydantic_ai import Agent, ModelRetry, PromptedOutput, RunContext
 from pydantic_ai.models.openai import OpenAIChatModelSettings
 
 from .analysis import configured_model
+from .config import MAX_DOCUMENTS_PER_PROJECT
 from .decisions import HistoryInput, HistorySource, evidence_at, prepare_history, serialize_history_inputs
 from .schemas import DecisionEvidence, Status
 
@@ -20,6 +21,11 @@ ChangeKind = Literal["decision", "assignee", "deadline", "condition", "action", 
 class MinutesCreate(BaseModel):
     transcript_id: UUID
     draft_document_id: UUID | None = None
+    use_source_as_transcript: bool = False
+
+
+class MinutesBatch(BaseModel):
+    items: list[MinutesCreate] = Field(min_length=1, max_length=MAX_DOCUMENTS_PER_PROJECT)
 
 
 class MinutesVote(BaseModel):

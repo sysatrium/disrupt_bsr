@@ -45,9 +45,9 @@ def find_review(db: Session, project_id: UUID, review_id: UUID, *, lock: bool = 
     return review
 
 
-def draft_input(db: Session, project_id: UUID, document_id: UUID, kind: str) -> Document:
+def draft_input(db: Session, project_id: UUID, document_id: UUID, *kinds: str) -> Document:
     document = db.scalar(select(Document).where(
-        Document.id == document_id, Document.project_id == project_id, Document.kind == kind,
+        Document.id == document_id, Document.project_id == project_id, Document.kind.in_(kinds),
     ))
     if document is None:
         raise HTTPException(404, "Подходящий источник в этом проекте не найден.")

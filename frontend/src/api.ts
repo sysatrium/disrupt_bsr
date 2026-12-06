@@ -396,10 +396,12 @@ export function getMinutes(projectId: string, reviewId: string, signal?: AbortSi
   return request<MinutesView>(`/projects/${projectId}/minutes/${reviewId}`, { signal });
 }
 
-export function startMinutes(projectId: string, transcriptId: string, draftId?: string) {
-  return request<MinutesView>(`/projects/${projectId}/minutes`, {
+export function startMinutesBatch(projectId: string, items: {
+  transcript_id: string; draft_document_id: string | null; use_source_as_transcript: boolean;
+}[]) {
+  return request<MinutesSummary[]>(`/projects/${projectId}/minutes/batch`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ transcript_id: transcriptId, draft_document_id: draftId || null }),
+    body: JSON.stringify({ items }),
   });
 }
 
