@@ -216,3 +216,14 @@ API и worker обновлены до `30fbcd1` для защиты карточ
 | Web | `sha256:49b5151b4f7302e4883ab7cd57491b267a078c05e950307d4054b81e9c2b4072` |
 
 [Публичная главная](https://meetings.lumaraapp.ru:8443/) · [Критерии S8](../docs/DEVELOPMENT_PLAN.md#s8-удаление-источника-и-пересборка)
+
+### Демоверсия S9
+
+6 декабря 2026 года опубликована сборка `030cb4a` из [PR №10](https://github.com/sysatrium/disrupt_bsr/pull/10). Применена миграция `0011_minutes_delivery`. Перед обновлением сохранены конфигурация и база в `backups/before-s9-minutes.vPFcGsCI`, оглавление архива проверено. API, worker и web прошли проверки готовности. Контейнеры базы и соседних сервисов сохранили свои идентификаторы. Оба часовых лимита анализов равны 0.
+
+| Сервис | Digest сборки |
+| --- | --- |
+| API и worker | `sha256:b05f22d83bafce0328c733b3ad54485ba4ba0d5f55a3684c0f64f83efc22203f` |
+| Web | `sha256:2e0b7410b7df9c7ba73f6b04ac426cdc9284881d636c62a399d0f2f916ea73dc` |
+
+[Публичная главная](https://meetings.lumaraapp.ru:8443/) · [Критерии S9](../docs/DEVELOPMENT_PLAN.md#s9-рассылка-согласованного-протокола)
