@@ -3,7 +3,7 @@
 ## Срез
 
 - 6 декабря 2026 года. S0–S5 приняты, `origin/main` на `b680f58`. [PR №6](https://github.com/sysatrium/disrupt_bsr/pull/6)
-- S6 на проверке в ветке `codex/s6-release-verification`. API, worker и web публичного демо используют `e741f22`. [Версии и резервная копия](../infrastructure/PRODUCTION.md#демоверсия-s6) · [Сверка пяти кейсов](../docs/RELEASE_REVIEW.md#повторная-проверка-s6)
+- S6 на проверке в ветке `codex/s6-release-verification`, [PR №7](https://github.com/sysatrium/disrupt_bsr/pull/7). API, worker и web публичного демо используют `e741f22`. [Версии и резервная копия](../infrastructure/PRODUCTION.md#демоверсия-s6) · [Сверка пяти кейсов](../docs/RELEASE_REVIEW.md#повторная-проверка-s6)
 
 ## Выполнено
 
