@@ -164,3 +164,12 @@ sudo -n python3 -B stage_tls_certificate.py meetings.lumaraapp.ru \
 | --- | --- |
 | API и worker | `sha256:e0d1fcfd2159acd68402101034be2ddc3c655b301f7d4ae15b9b88f472fa2afa` |
 | Web | `sha256:84a89c528e8cf618fae48c8eabe8f23e2857afd79540a4d79c94fdf783aa4fc5` |
+
+Сборка `81f519d` добавила реестр открытых вопросов и обновление реестров после анализа источника. Применена миграция `0008_project_questions`. Резервная копия базы и прежняя конфигурация сохранены в `backups/before-s5-questions.ff6VSHOe`. HTTPS и обе квоты со значением `0` проверены.
+
+| Сервис | Digest сборки с открытыми вопросами |
+| --- | --- |
+| API и worker | `sha256:593ca417ff2e2c01c3ea0ba3cc1d7fc066cbf8e72d5bbfde451c1112e2070d8f` |
+| Web | `sha256:2937789682e0221e767cdb13b46a5f3f778eeaaacad4ee4c6748c75ff0d307a6` |
+
+API и worker обновлены до `30fbcd1` для защиты карточек от дублей при резервном разборе. Резервная копия и прежняя конфигурация сохранены в `backups/before-s5-questions.XbRRnb1N`. Digest серверного образа `sha256:24e5c004601870faa39828d6e6f1cb498a4da25c9bb66810244f8d101333f98a`. Версия миграции и рабочие контейнеры соседних сервисов сверены после обновления.
