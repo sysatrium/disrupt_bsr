@@ -2,8 +2,8 @@
 
 ## Срез
 
-- 5 декабря 2026 года. Этапы S0–S3 приняты. [PR №4](https://github.com/sysatrium/disrupt_bsr/pull/4) влит в `main`, `origin/main` на `4143d11`.
-- S4 на проверке по [публичному адресу](https://meetings.lumaraapp.ru:8443/). Ветка `codex/s4-tasks-and-claims`, [PR №5](https://github.com/sysatrium/disrupt_bsr/pull/5). API, worker и веб-клиент собраны из `b854e05ffa4a` после доработки поручений 6 декабря.
+- 6 декабря 2026 года. Этапы S0–S4 приняты. Изменения S4 проходят через [PR №5](https://github.com/sysatrium/disrupt_bsr/pull/5).
+- S4 принят после проверки по [публичному адресу](https://meetings.lumaraapp.ru:8443/). Ветка `codex/s4-tasks-and-claims`, [PR №5](https://github.com/sysatrium/disrupt_bsr/pull/5). API, worker и веб-клиент собраны из `b854e05ffa4a` после доработки поручений 6 декабря.
 
 ## Выполнено
 
@@ -28,4 +28,4 @@
 
 ## Следующий шаг
 
-Получить приёмку [PR №5](https://github.com/sysatrium/disrupt_bsr/pull/5), записать результат в план и влить PR в `main`. После сверки `origin/main` начать S5 в отдельной ветке.
+Начать S5 в отдельной ветке от `origin/main`. Первый контроль проекта — автосбор поручений, сохранение статуса и назначения после повторного упоминания, затем перечень утверждений с историей.
