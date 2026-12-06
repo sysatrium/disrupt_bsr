@@ -16,10 +16,11 @@ from demo.load_package import DemoPackage, load_demo_package
 
 from . import config
 from .claim_checks import ClaimsView
-from .db import AnalysisJob, Document, GuestSession, MinutesReview, Project, ProjectClaim, ProjectQuestion, ProjectTask, ResetAnalysisUsage, SessionFactory, TeamMember
+from .db import AnalysisJob, Document, GuestSession, MinutesReview, MinutesShare, Project, ProjectClaim, ProjectQuestion, ProjectTask, ResetAnalysisUsage, SessionFactory, TeamMember
 from .documents import SourceError, extract_text, source_extension, upload_limit
 from .history import CLAIM_SOURCES, HISTORY_KINDS, REPEAT_KINDS, first_source_upload, history_view, queue_history, snapshot_ids, snapshot_jobs, snapshot_results, source_date, source_upload_times
 from .minutes import MinutesCreate, MinutesSummary, MinutesView, MinutesVote
+from .minutes_delivery import MinutesDelivery, MinutesFinalize, MinutesShareToken, PublishedMinutes, build_publication, finalize_minutes, require_finalized
 from .project_boards import (
     TASK_SOURCES, AssignedTask, ClaimBoardView, InvitationAccept, InvitationView, ProjectRun, TaskUpdate, TeamMemberCreate,
     TeamMemberView, deadline, is_overdue, project_claim_board, project_task_report, queue_board_snapshot,
@@ -625,6 +626,57 @@ def get_minutes(project_id: UUID, review_id: UUID, db: Database, guest: Guest):
 def vote_minutes(project_id: UUID, review_id: UUID, index: int, body: MinutesVote, db: Database, guest: Guest):
     owned_project(db, guest, project_id)
     return apply_change(db, find_review(db, project_id, review_id, lock=True), index, body)
+
+
+@app.post("/api/projects/{project_id}/minutes/{review_id}/finalize", response_model=MinutesView)
+def approve_minutes(project_id: UUID, review_id: UUID, body: MinutesFinalize, db: Database, guest: Guest):
+    owned_project(db, guest, project_id)
+    return finalize_minutes(db, find_review(db, project_id, review_id, lock=True), body.version)
+
+
+@app.get("/api/projects/{project_id}/minutes/{review_id}/delivery", response_model=MinutesDelivery)
+def minutes_delivery(project_id: UUID, review_id: UUID, db: Database, guest: Guest):
+    owned_project(db, guest, project_id)
+    review = find_review(db, project_id, review_id, lock=True)
+    return MinutesDelivery(minutes=build_publication(db, review), share_active=db.get(MinutesShare, review.id) is not None)
+
+
+@app.post("/api/projects/{project_id}/minutes/{review_id}/share", response_model=MinutesShareToken, status_code=201)
+def issue_minutes_share(project_id: UUID, review_id: UUID, db: Database, guest: Guest):
+    owned_project(db, guest, project_id)
+    review = find_review(db, project_id, review_id, lock=True)
+    require_finalized(review)
+    token = secrets.token_urlsafe(32)
+    share = db.get(MinutesShare, review.id)
+    if share:
+        share.token_hash = token_hash(token)
+    else:
+        db.add(MinutesShare(review_id=review.id, token_hash=token_hash(token)))
+    db.commit()
+    return MinutesShareToken(token=token)
+
+
+@app.delete("/api/projects/{project_id}/minutes/{review_id}/share", status_code=204)
+def revoke_minutes_share(project_id: UUID, review_id: UUID, db: Database, guest: Guest):
+    owned_project(db, guest, project_id)
+    review = find_review(db, project_id, review_id, lock=True)
+    db.execute(delete(MinutesShare).where(MinutesShare.review_id == review.id))
+    db.commit()
+    return Response(status_code=204)
+
+
+@app.get("/api/public/minutes", response_model=PublishedMinutes)
+def read_shared_minutes(db: Database, authorization: Annotated[str, Header()] = ""):
+    scheme, _, token = authorization.partition(" ")
+    if scheme.lower() == "bearer" and len(token) == 43 and token.isascii():
+        # A request already in progress sees one snapshot even if a link or its source is removed concurrently.
+        db.connection(execution_options={"isolation_level": "REPEATABLE READ"})
+        review = db.scalar(select(MinutesReview).join(MinutesShare).where(
+            MinutesShare.token_hash == token_hash(token), MinutesReview.finalized_at.is_not(None),
+        ))
+        if review:
+            return build_publication(db, review)
+    raise HTTPException(404, "Ссылка на протокол недоступна.")
 
 
 @app.post("/api/projects/{project_id}/demo-materials/{kind}", response_model=DocumentView, status_code=202)

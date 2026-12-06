@@ -28,7 +28,7 @@ def review_view(db: Session, review: MinutesReview) -> MinutesView:
     if check_status == "queued" and review.draft is None:
         check_status = "skipped" if generate and generate.status == "failed" else "waiting"
     return MinutesView(
-        **review_summary(review).model_dump(), version=review.version, draft=review.draft,
+        **review_summary(review).model_dump(), version=review.version, draft=review.draft, finalized_at=review.finalized_at,
         generation=MinutesStep(id=generate.id, status=generate.status) if generate else None,
         check=MinutesStep(id=check.id, status=check_status), generated=generate.result if generate else None,
         changes=check.result["changes"] if check.result else [],
@@ -55,6 +55,8 @@ def draft_input(db: Session, project_id: UUID, document_id: UUID, kind: str) -> 
 
 
 def apply_change(db: Session, review: MinutesReview, index: int, vote: MinutesVote) -> MinutesView:
+    if review.finalized_at is not None:
+        raise HTTPException(409, "Протокол уже согласован.")
     check = review_jobs(db, review.id)["minutes_check"]
     if check.status != "complete" or review.draft is None or not check.result:
         raise HTTPException(409, "Сверка протокола ещё не завершена.")

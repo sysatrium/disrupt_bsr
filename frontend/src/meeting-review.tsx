@@ -4,6 +4,7 @@ import type { FormEvent } from 'react';
 import { getMinutes, getMinutesReviews, getRepeats, startMinutes, startRepeats, voteMinutes } from './api';
 import type { Evidence, MinutesDecision, MinutesSummary, MinutesView, RepeatView, Source } from './api';
 import { EvidenceLink } from './decisions';
+import { MinutesDeliveryPanel } from './minutes-delivery';
 
 type SourceNavigation = (id: string, fragment: string) => void;
 const meetingDate = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
@@ -177,8 +178,11 @@ export function Minutes({ projectId, sources, reviewId, openReview, onSource }: 
       </div>
       {active.check.status === 'failed' && <div className="alert" role="alert">Сверка завершилась ошибкой. Можно запустить разбор снова.</div>}
       {active.check.status === 'skipped' && <div className="alert" role="alert">Генерация завершилась ошибкой. Можно запустить разбор снова.</div>}
+      {active.check.status === 'complete' && active.draft?.some((line) => line.trim()) && <MinutesDeliveryPanel
+        key={active.id} projectId={projectId} review={active} voting={voting} onApproval={setView}
+      />}
       <div className="review-layout">
-        <article className="panel review-draft"><h3>Черновик {active.version > 0 && <small>Версия {active.version}</small>}</h3>
+        <article className="panel review-draft"><h3>{active.finalized_at ? 'Согласованный протокол' : 'Черновик'} {active.version > 0 && <small>Версия {active.version}</small>}</h3>
           {active.draft ? active.draft.some((line) => line.trim()) ? <ol>{active.draft.map((line, index) => line.trim() && <li key={index} value={index + 1}>{line}
             {active.version === 1 && active.generated?.lines[index]?.evidence && <EvidenceLink projectId={projectId} evidence={active.generated.lines[index].evidence} onSource={onSource} />}
           </li>)}</ol> : <p>В расшифровке нет записей для протокола.</p> : <p>Черновик появится после генерации.</p>}

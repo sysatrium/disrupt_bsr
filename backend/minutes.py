@@ -101,6 +101,7 @@ class MinutesView(MinutesSummary):
     generated: MinutesGenerated | None
     changes: list[MinutesChange]
     actions: list[MinutesActionView]
+    finalized_at: datetime | None
 
 
 @dataclass(frozen=True)
