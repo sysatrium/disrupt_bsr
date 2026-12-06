@@ -122,7 +122,7 @@ async def run_worker():
                     result = await analyze_history(decision_agent, claimed.sources)
                 elif claimed.step == "repeats":
                     result = await analyze_repeats(repeat_agent, claimed.sources)
-                elif claimed.step == "tasks" and len(claimed.sources) > 1 and claimed.sources[-1].kind == "task_register":
+                elif claimed.step == "tasks" and claimed.sources and claimed.sources[0].kind != "task_register":
                     result = await analyze_tasks(tasks_agent, claimed.sources)
                 elif claimed.step == "claims" and claimed.sources and claimed.sources[0].kind == "transcript":
                     result = await analyze_claims(claims_agent, claimed.sources)

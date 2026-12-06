@@ -33,6 +33,7 @@ export interface SourceDetail extends Source {
   failure: string | null;
   result: { findings: Finding[]; partial?: boolean } | null;
   finished_at: string | null;
+  task_marks?: { action_id: string; title: string; line_from: number; line_to: number }[];
 }
 
 export interface Evidence {
@@ -81,11 +82,13 @@ export interface SnapshotCheck<T> {
 }
 
 export interface TaskAction {
+  id: string;
   action: string;
   assignee: string | null;
   due_quote: string | null;
   date: string | null;
   evidence: Evidence;
+  mentions: Evidence[];
   card: {
     task_id: string;
     title: string;
@@ -101,7 +104,7 @@ export interface TaskAction {
 
 export type TasksView = SnapshotCheck<{
   actions: TaskAction[];
-  registry_name: string;
+  registry_name: string | null;
   checked_at: string;
   partial: boolean;
 }> & { registry_name: string | null };

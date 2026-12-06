@@ -427,6 +427,7 @@ function SourcePanel({ projectId, sourceId }: { projectId: string; sourceId: str
   if (!source) return <div className="panel loading" role="status"><LoaderCircle className="spin" size={20} />Открываем источник…</div>;
   const isPending = source.status === 'queued' || source.status === 'running';
   const extracted = ['.docx', '.pptx', '.xls'].includes(sourceExtension(source.name));
+  const taskMarks = source.task_marks ?? [];
   return <section className="panel" aria-label="Источник и анализ">
     <div className="panel-header"><div className="panel-heading"><span className="tile-icon"><FileText size={20} /></span><div><h2>{source.name}</h2><p>Загружен {dateLabel(source.created_at)}</p></div></div><Chip status={source.status} /></div>
     <div className="view-switch" aria-label="Раздел источника">
@@ -438,7 +439,19 @@ function SourcePanel({ projectId, sourceId }: { projectId: string; sourceId: str
       <div className="source-lines" tabIndex={0} aria-label="Текст источника">{source.content.split('\n').map((line, index) => {
         const number = index + 1;
         const highlighted = evidence && number >= evidence.line_from && number <= evidence.line_to;
-        return <div key={number} id={`L${number}`} ref={number === evidence?.line_from ? activeLine : undefined} className={highlighted ? 'highlighted' : ''}><span aria-hidden="true">{number}</span><p>{line || '\u00a0'}</p></div>;
+        const marked = taskMarks.some((mark) => number >= mark.line_from && number <= mark.line_to);
+        const starts = taskMarks.filter((mark) => mark.line_from === number);
+        return <div key={number} id={`L${number}`} ref={number === evidence?.line_from ? activeLine : undefined}
+          className={[highlighted ? 'highlighted' : '', marked ? 'task-marked' : ''].filter(Boolean).join(' ')}>
+          <span aria-hidden="true">{number}</span>
+          <div className="source-line-text">
+            <p>{line || '\u00a0'}</p>
+            {starts.length > 0 && <div className="source-task-marks">{starts.map((mark) =>
+              <a key={`${mark.action_id}-${mark.line_to}`} className="source-task-mark" aria-label={`Поручение: ${mark.title}`}
+                href={`/projects/${projectId}/tasks#task-${mark.action_id}`}>Поручение <ArrowUpRight size={12} /></a>
+            )}</div>}
+          </div>
+        </div>;
       })}</div>
     </div> : <div className="analysis" aria-live="polite">
       {isPending && <div className="analysis-message" role="status"><LoaderCircle className="spin" size={25} /><div><h3>{source.status === 'queued' ? 'Источник в очереди' : 'Агент проверяет источник'}</h3><p>Статус обновится автоматически. Можно перейти в другой проект и вернуться позже.</p></div></div>}

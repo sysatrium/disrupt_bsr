@@ -10,6 +10,7 @@ from backend.api import app
 from backend.claim_checks import ClaimsDraft, ground_claims
 from backend.db import AnalysisJob, SessionFactory
 from backend.decisions import HistorySource, prepare_history
+from backend.task_checks import TaskDraft, TaskInputs, ground_actions
 from backend.task_registry import read_registry, task_issues
 
 
@@ -76,6 +77,60 @@ def test_new_checks_use_scoped_idempotent_snapshots_and_validate_registry():
         assert jobs[tasks['run_id']] == [transcript, first_registry]
         assert jobs[next_tasks['run_id']] == [transcript, second_registry]
         assert jobs[claims['run_id']] == [transcript, original]
+
+
+def test_tasks_without_registry_group_all_source_kinds_and_mark_original_lines():
+    with TestClient(app) as guest:
+        guest.get('/api/projects')
+        project = guest.post('/api/projects', json={'title': 'Сбор поручений'}).json()['id']
+        path = f'/api/projects/{project}'
+        types = ['note', 'minutes', 'transcript', 'decision', 'correspondence']
+        text = 'Вера, подготовь сводку до 8 декабря.'
+        sources = []
+        for index, kind in enumerate(types, 1):
+            name = f'source-{kind}.txt'
+            saved = guest.post(
+                path + '/documents', params={'name': name, 'kind': kind},
+                headers={'Idempotency-Key': str(uuid4())}, content=text.encode(),
+            )
+            assert saved.status_code == 202
+            sources.append(HistorySource(UUID(saved.json()['id']), name, kind, None, text))
+
+        queued = guest.post(path + '/tasks')
+        assert queued.status_code == 202 and queued.json()['registry_name'] is None
+        job_id = UUID(queued.json()['run_id'])
+        assert UUID(guest.post(path + '/tasks').json()['run_id']) == job_id
+        positions = [{'source': index, 'line_from': 1, 'line_to': 1} for index in range(1, 6)]
+        draft = TaskDraft.model_validate({'actions': [
+            {**positions[0], 'action': 'Подготовить сводку', 'assignee': 'Вера',
+             'due_quote': 'до 8 декабря', 'mentions': positions[1:4]},
+            {**positions[4], 'action': 'Подготовить сводку.', 'assignee': 'Вера',
+             'due_quote': 'до 8 декабря'},
+        ]})
+        result = ground_actions(draft, TaskInputs(prepare_history(tuple(sources)), None, {}))
+        assert len(result.actions) == 1
+        with SessionFactory.begin() as db:
+            job = db.get(AnalysisJob, job_id)
+            assert set(job.snapshot) == {str(source.document_id) for source in sources}
+            job.status = 'complete'
+            job.result = result.model_dump(mode='json')
+        report = guest.get(path + '/tasks').json()
+        assert report['outdated'] is False
+        action, = report['result']['actions']
+        assert action['issues'] == [] and action['card'] is None
+        assert len(action['mentions']) == 4
+        for source in sources:
+            detail = guest.get(f"{path}/documents/{source.document_id}").json()
+            mark, = detail['task_marks']
+            assert mark['action_id'] == action['id']
+            assert (mark['line_from'], mark['line_to']) == (1, 1)
+
+        with SessionFactory.begin() as db:
+            legacy = db.get(AnalysisJob, job_id)
+            legacy.result = result.model_dump(mode='json', exclude={'schema_version'})
+        assert guest.get(path + '/tasks').json()['outdated'] is True
+        refreshed = guest.post(path + '/tasks')
+        assert refreshed.status_code == 202 and refreshed.json()['run_id'] != str(job_id)
 
 
 def test_claim_verdict_requires_exact_visible_utterance_and_separate_evidence():

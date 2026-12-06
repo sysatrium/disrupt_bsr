@@ -22,10 +22,10 @@ from .minutes import MinutesCreate, MinutesSummary, MinutesView, MinutesVote
 from .repeats import RepeatView
 from .reviews import apply_change, draft_input, find_review, review_jobs, review_summary, review_view
 from .schemas import DecisionHistoryView, DocumentDetail, DocumentView, ProjectCreate, ProjectView, SourceKind
-from .task_checks import TaskResult, TasksView, evaluate_tasks
+from .task_checks import TASK_RESULT_VERSION, TaskResult, TasksView, evaluate_tasks, mark_task_mentions
 from .task_registry import read_registry
 
-TASK_SOURCES = {"note", "minutes", "transcript", "correspondence"}
+TASK_SOURCES = {"note", "minutes", "transcript", "decision", "correspondence"}
 CLAIM_SOURCES = HISTORY_KINDS - {"transcript"}
 
 app = FastAPI(title="Meeting Intelligence")
@@ -225,20 +225,23 @@ def tasks_view(db: Session, project: Project, registry: Document | None) -> Task
     if current is None:
         return TasksView(status="idle", registry_name=registry.name if registry else None)
     snapshot = snapshot_ids(db, project.id, TASK_SOURCES) + ([str(registry.id)] if registry else [])
-    result = evaluate_tasks(
-        TaskResult.model_validate(published.result), datetime.now(UTC), project.timezone, project.stale_after_days,
-    ) if published else None
+    data = TaskResult.model_validate(published.result) if published else None
+    result = evaluate_tasks(data, datetime.now(UTC), project.timezone, project.stale_after_days) if data else None
     return TasksView(
         status=current.status, run_id=current.id, result=result, registry_name=registry.name if registry else None,
-        outdated=bool(published and published.snapshot != snapshot),
+        outdated=bool(published and data and (published.snapshot != snapshot or data.schema_version < TASK_RESULT_VERSION)),
     )
 
 
-def queue_project_check(db: Session, project: Project, step: str, snapshot: list[str], subject: UUID | None = None):
+def queue_project_check(
+    db: Session, project: Project, step: str, snapshot: list[str], subject: UUID | None = None,
+    *, schema_version: int = 1,
+):
     latest = db.scalar(snapshot_jobs(project, step).limit(1))
     scoped = latest if subject is None else db.scalar(snapshot_jobs(project, step, subject).limit(1))
     if scoped and scoped.snapshot == snapshot and scoped.status != "failed":
-        return
+        if scoped.status != "complete" or (scoped.result or {}).get("schema_version", 1) >= schema_version:
+            return
     check_analysis_quota(db, project.owner_id, 1)
     db.add(AnalysisJob(project_id=project.id, step=step,
                        history_version=latest.history_version + 1 if latest else 1, snapshot=snapshot))
@@ -256,12 +259,12 @@ def start_tasks(project_id: UUID, db: Database, guest: Guest):
     project = owned_project(db, guest, project_id)
     db.execute(select(func.pg_advisory_xact_lock(3701692)))
     registry = latest_registry(db, project)
-    if registry is None:
-        raise HTTPException(422, "Добавьте CSV с типом «Реестр задач».")
     snapshot = snapshot_ids(db, project.id, TASK_SOURCES)
     if not snapshot:
-        raise HTTPException(422, "Добавьте протокол, расшифровку, переписку или заметку с поручениями.")
-    queue_project_check(db, project, "tasks", snapshot + [str(registry.id)])
+        raise HTTPException(422, "Добавьте расшифровку, заметку, протокол, решение или переписку.")
+    if registry:
+        snapshot.append(str(registry.id))
+    queue_project_check(db, project, "tasks", snapshot, schema_version=TASK_RESULT_VERSION)
     return tasks_view(db, project, registry)
 
 
@@ -459,14 +462,16 @@ async def upload(
 
 @app.get("/api/projects/{project_id}/documents/{document_id}", response_model=DocumentDetail)
 def get_document(project_id: UUID, document_id: UUID, db: Database, guest: Guest):
-    owned_project(db, guest, project_id)
+    project = owned_project(db, guest, project_id)
     row = db.execute(select(Document, AnalysisJob).join(AnalysisJob).where(
         Document.id == document_id, Document.project_id == project_id,
     )).first()
     if not row:
         raise HTTPException(404, "Источник не найден в этом проекте.")
     document, job = row
+    _, checked = snapshot_results(db, project, "tasks") if document.kind in TASK_SOURCES else (None, None)
     return DocumentDetail(
         **document_view(document, job).model_dump(), content=document.content, run_id=job.id,
         model=job.model, failure=job.failure, result=job.result, finished_at=job.finished_at,
+        task_marks=mark_task_mentions(TaskResult.model_validate(checked.result), document.id) if checked else [],
     )
