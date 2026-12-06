@@ -120,7 +120,8 @@ def test_analysis_caps_can_be_disabled_independently(monkeypatch):
         assert start_demo().status_code == 429
 
         monkeypatch.setattr(config, "HOURLY_ANALYSES", 0)
-        monkeypatch.setattr(config, "HOURLY_ANALYSES_PER_SESSION", 16)
+        # Six source analyses plus history, tasks and claims for each demo.
+        monkeypatch.setattr(config, "HOURLY_ANALYSES_PER_SESSION", 18)
         assert [start_demo().status_code for _ in range(3)] == [201, 201, 429]
 
         monkeypatch.setattr(config, "HOURLY_ANALYSES_PER_SESSION", 0)
