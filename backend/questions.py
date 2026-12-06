@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from .analysis import configured_model
 from .db import Project, ProjectQuestion
 from .decisions import HistoryInput, HistorySource, evidence_at, overlaps, prepare_history, serialize_history_inputs, source_finding
-from .history import snapshot_results
+from .history import first_source_upload, snapshot_results, source_upload_times
 from .repeats import AnswerDraft, SourceRange
 from .schemas import DecisionEvidence, Status
 from .task_checks import TaskReport, action_key, distinct_evidence
@@ -53,6 +53,8 @@ class QuestionView(Question):
     state: Literal["open", "waiting", "closed"]
     task_id: UUID | None
     confirmed_answer: Answer | None
+    created_at: datetime | None = None
+    source_uploaded_at: datetime | None = None
 
 
 class QuestionsReport(BaseModel):
@@ -189,14 +191,17 @@ def question_rows(db: Session, project_id: UUID) -> list[ProjectQuestion]:
     return list(db.scalars(select(ProjectQuestion).where(ProjectQuestion.project_id == project_id).order_by(ProjectQuestion.id)))
 
 
-def question_view(row: ProjectQuestion) -> QuestionView:
+def question_view(row: ProjectQuestion, uploads: dict[UUID, datetime]) -> QuestionView:
     state = "closed" if row.confirmed_answer else "waiting" if row.task_id else "open"
-    return QuestionView(**row.data, id=row.id, state=state, task_id=row.task_id, confirmed_answer=row.confirmed_answer)
+    question = Question.model_validate(row.data)
+    return QuestionView(**question.model_dump(), id=row.id, state=state, task_id=row.task_id, confirmed_answer=row.confirmed_answer,
+                        created_at=row.created_at, source_uploaded_at=first_source_upload(question.mentions, uploads))
 
 
 def questions_view(db: Session, project: Project, tasks: TaskReport | None = None) -> QuestionsView:
     current, published = snapshot_results(db, project, "questions")
-    report = QuestionsReport(questions=[question_view(row) for row in question_rows(db, project.id)],
+    uploads = source_upload_times(db, project.id) if published else {}
+    report = QuestionsReport(questions=[question_view(row, uploads) for row in question_rows(db, project.id)],
                              partial=bool(published.result.get("partial"))) if published else None
     return QuestionsView(status=current.status if current else "idle", run_id=current.id if current else None,
                          result=report, outdated=bool(published and published.id != current.id), tasks=tasks)

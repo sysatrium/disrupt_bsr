@@ -4,6 +4,8 @@ import { getClaimBoard, getTasks, getTeam, startClaimBoard, startTasks, updateTa
 import type { BoardClaim, CheckedClaim, Member, SnapshotCheck, Source, TaskAction, TaskState } from './api';
 import { EvidenceLink } from './decisions';
 import { Citation } from './meeting-review';
+import { BoardSortField, CreationDate, compareBoardDates } from './board-dates';
+import type { BoardSort } from './board-dates';
 
 type SourceNavigation = (id: string, fragment: string) => void;
 const DATE = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
@@ -58,15 +60,15 @@ export function useCheck<T extends SnapshotCheck<unknown>>(key: string, read: ((
     setStarting(key);
     setFailure(null);
     try {
-      setSaved({ key, view: await start() });
-      setRefresh((stamp) => stamp + 1);
+      applyView(await start());
     } catch (error) { report(error); }
     finally { setStarting(null); }
   }
 
   const busy = starting === key || view?.status === 'queued' || view?.status === 'running';
   const reload = () => { setFailure(null); setRefresh((stamp) => stamp + 1); };
-  return { view, busy, problem, run, reload };
+  function applyView(next: T) { setSaved({ key, view: next }); reload(); }
+  return { view, busy, problem, run, reload, applyView };
 }
 
 export function CheckStatus({ busy, failed, outdated, partial, problem, reload }: {
@@ -96,6 +98,7 @@ function TaskCard({ task, projectId, onSource, members, onChange }: {
   }
   return <article className="panel project-check-card" id={`task-${task.id}`} data-task-id={task.card?.task_id}>
     <div className="project-check-tags">
+      <CreationDate item={task} />
       <span className={`decision-status ${task.state === 'done' ? 'confirmed' : 'proposed'}`}>{TASK_STATES[task.state]}</span>
       {task.overdue && <span className="decision-status disputed">Просрочено</span>}
       {task.issues.map((issue) => <span className={`decision-status ${issue === 'overdue' ? 'disputed' : 'proposed'}`} key={issue}>{ISSUE_LABELS[issue]}</span>)}
@@ -150,23 +153,23 @@ export function Tasks({ projectId, sources, onSource }: { projectId: string; sou
   const [state, setState] = useState(() => new URLSearchParams(location.search).has('source') ? 'all' : 'open');
   const [memberId, setMemberId] = useState('all');
   const [due, setDue] = useState('all');
+  const [sort, setSort] = useState<BoardSort>('newest');
   const [sourceFilter, setSourceFilter] = useState(() => new URLSearchParams(location.search).get('source') ?? 'all');
   const actions = view?.result?.actions ?? [];
   const sourcesWithTasks = new Set(actions.flatMap((action) => [action.evidence, ...action.mentions].map((item) => item.document_id)));
-  const sourceOrder = new Map(sources.map((source, position) => [source.id, position]));
-  const newest = (action: TaskAction) => Math.min(...[action.evidence, ...action.mentions].map((item) => sourceOrder.get(item.document_id) ?? sources.length));
   const mentionedAssignees = [...new Set(actions.flatMap((action) => !action.member_id && action.assignee ? [action.assignee] : []))]
     .sort((left, right) => left.localeCompare(right, 'ru'));
   const target = window.location.hash.slice(1);
   const visible = actions.filter((action) => {
-    if (target === `task-${action.id}` && state === 'open' && memberId === 'all' && due === 'all' && sourceFilter === 'all') return true;
+    if (target === `task-${action.id}`) return true;
     const stateMatches = state === 'all' || (state === 'open' ? ['new', 'in_progress'].includes(action.state) : action.state === state);
     const assigneeMatches = memberId === 'all' || (memberId === 'unassigned' && !action.member_id)
       || action.member_id === memberId || (!action.member_id && memberId === `source:${action.assignee}`);
     const dueMatches = due === 'all' || (due === 'overdue' ? action.overdue : Boolean(action.due_on) === (due === 'dated'));
     const sourceMatches = sourceFilter === 'all' || [action.evidence, ...action.mentions].some((item) => item.document_id === sourceFilter);
     return stateMatches && assigneeMatches && dueMatches && sourceMatches;
-  }).sort((left, right) => Number(right.overdue) - Number(left.overdue) || right.issues.length - left.issues.length || newest(left) - newest(right));
+  }).sort((left, right) => compareBoardDates(left, right, sort) ||
+    Number(right.origin === 'question') - Number(left.origin === 'question') || left.id.localeCompare(right.id));
   const marked = actions.filter((action) => action.issues.length || action.overdue);
   const registry = view?.registry_name ?? sources.find((source) => source.kind === 'task_register')?.name;
   const canCollect = sources.some((source) => TASK_SOURCE_KINDS.has(source.kind));
@@ -195,6 +198,7 @@ export function Tasks({ projectId, sources, onSource }: { projectId: string; sou
     {teamProblem && <p className="alert" role="alert">{teamProblem}</p>}
     {view?.status === 'complete' && !actions.length && <div className="panel decision-empty">В источниках проекта не найдено явно выданных поручений.</div>}
     {actions.length > 0 && <div className="board-filters" aria-label="Фильтры поручений">
+      <BoardSortField sort={sort} onChange={setSort} />
       <label>Статус<select value={state} onChange={(event) => setState(event.target.value)}>
         <option value="open">Открытые</option><option value="all">Все статусы</option>
         {Object.entries(TASK_STATES).map(([value, label]) => <option key={value} value={value}>{label}</option>)}

@@ -72,6 +72,7 @@ class ProjectTask(Base):
     state: Mapped[str] = mapped_column(String(16), server_default="new")
     member_id: Mapped[UUID | None] = mapped_column(ForeignKey("team_members.id", ondelete="SET NULL"), index=True)
     data: Mapped[dict] = mapped_column(JSONB)
+    created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class ProjectClaim(Base):
@@ -91,6 +92,7 @@ class ProjectQuestion(Base):
     task_id: Mapped[UUID | None] = mapped_column(ForeignKey("project_tasks.id", ondelete="SET NULL"))
     data: Mapped[dict] = mapped_column(JSONB)
     confirmed_answer: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
+    created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class MinutesReview(Base):

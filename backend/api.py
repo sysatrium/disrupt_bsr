@@ -18,7 +18,7 @@ from . import config
 from .claim_checks import ClaimsView
 from .db import AnalysisJob, Document, GuestSession, MinutesReview, Project, ProjectClaim, ProjectQuestion, ProjectTask, ResetAnalysisUsage, SessionFactory, TeamMember
 from .documents import SourceError, extract_text, source_extension, upload_limit
-from .history import HISTORY_KINDS, REPEAT_KINDS, history_view, queue_history, snapshot_ids, snapshot_jobs, snapshot_results, source_date
+from .history import HISTORY_KINDS, REPEAT_KINDS, first_source_upload, history_view, queue_history, snapshot_ids, snapshot_jobs, snapshot_results, source_date, source_upload_times
 from .minutes import MinutesCreate, MinutesSummary, MinutesView, MinutesVote
 from .project_boards import (
     TASK_SOURCES, AssignedTask, ClaimBoardView, InvitationAccept, InvitationView, ProjectRun, TaskUpdate, TeamMemberCreate,
@@ -278,7 +278,11 @@ def tasks_view(db: Session, project: Project, registry: Document | None) -> Task
     result = project_task_report(db, project, data or TaskResult(actions=[]),
                                  published.finished_at or published.created_at if published else now)
     if data and data.actions and not any(action.origin != "question" for action in result.actions):
-        result.actions.extend(evaluate_tasks(data, now, project.timezone, project.stale_after_days).actions)
+        legacy = evaluate_tasks(data, now, project.timezone, project.stale_after_days).actions
+        uploads = source_upload_times(db, project.id)
+        for action in legacy:
+            action.source_uploaded_at = first_source_upload(action.references(), uploads)
+        result.actions.extend(legacy)
     return TasksView(
         status=current.status if current else "idle", run_id=current.id if current else None,
         result=result if published or result.actions else None, registry_name=registry.name if registry else None,
@@ -495,13 +499,16 @@ def accept_invitation(body: InvitationAccept, db: Database, guest: Guest):
 def my_tasks(db: Database, guest: Guest):
     rows = db.execute(select(ProjectTask, Project).join(Project, ProjectTask.project_id == Project.id).join(
         TeamMember, (TeamMember.id == ProjectTask.member_id) & (TeamMember.project_id == Project.id),
-    ).where(TeamMember.guest_id == guest.id))
+    ).where(TeamMember.guest_id == guest.id)).all()
+    project_ids = {project.id for _, project in rows}
+    uploads = dict(db.execute(select(Document.id, Document.created_at).where(Document.project_id.in_(project_ids))).all()) if project_ids else {}
     tasks = []
     now = datetime.now(UTC)
     for row, project in rows:
         action = MatchedAction.model_validate(row.data)
         due_on = deadline(action)
         tasks.append(AssignedTask(id=row.id, project=project.title, action=action.action, state=row.state, due_on=due_on,
+                                  created_at=row.created_at, source_uploaded_at=first_source_upload(action.references(), uploads),
                                   overdue=is_overdue(due_on, row.state, now.astimezone(ZoneInfo(project.timezone)).date())))
     return sorted(tasks, key=lambda task: (not task.overdue, task.due_on or date.max, task.action))
 

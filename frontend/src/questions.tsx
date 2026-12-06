@@ -4,24 +4,28 @@ import { confirmQuestion, getQuestions, setQuestionTask, startQuestions } from '
 import type { ProjectQuestion, QuestionsView, Source, TaskAction } from './api';
 import { EvidenceLink } from './decisions';
 import { CheckStatus, TASK_SOURCE_KINDS, TASK_STATES, displayDate, useCheck } from './project-checks';
+import { BoardSortField, CreationDate, compareBoardDates } from './board-dates';
+import type { BoardSort } from './board-dates';
 
 type OpenSource = (id: string, fragment: string) => void;
 const STATES: Record<ProjectQuestion['state'], string> = { open: 'Открыт', waiting: 'Ждёт ответа', closed: 'Закрыт' };
 
 function QuestionCard({ projectId, question, tasks, onSource, onChange }: {
-  projectId: string; question: ProjectQuestion; tasks: TaskAction[]; onSource: OpenSource; onChange: () => void;
+  projectId: string; question: ProjectQuestion; tasks: TaskAction[]; onSource: OpenSource; onChange: (view: QuestionsView) => void;
 }) {
   const [selectedTask, setSelectedTask] = useState('');
   const [answer, setAnswer] = useState('');
   const [saving, setSaving] = useState(false);
   const [problem, setProblem] = useState('');
+  const [notice, setNotice] = useState('');
   const task = tasks.find((item) => item.id === question.task_id);
   const viewAnswer = question.confirmed_answer ?? question.suggested_answer;
 
-  async function save(change: () => Promise<QuestionsView>) {
+  async function save(change: () => Promise<QuestionsView>, completed = '') {
     setSaving(true);
     setProblem('');
-    try { await change(); onChange(); }
+    setNotice('');
+    try { onChange(await change()); setNotice(completed); }
     catch (error) { setProblem(error instanceof Error ? error.message : 'Изменение не сохранено.'); }
     finally { setSaving(false); }
   }
@@ -29,7 +33,7 @@ function QuestionCard({ projectId, question, tasks, onSource, onChange }: {
   return <article className="panel project-check-card" id={`question-${question.id}`}>
     <div className="project-check-tags"><span className={`decision-status ${question.state === 'closed' ? 'confirmed' : 'proposed'}`}>
       {STATES[question.state]}
-    </span></div>
+    </span><CreationDate item={question} /></div>
     <h3>{question.question}</h3>
     <div className="task-mentions"><p className="check-evidence-label">Упоминания</p><ul>{question.mentions.map((mention) =>
       <li key={`${mention.document_id}-${mention.line_from}-${mention.line_to}`}>
@@ -41,8 +45,9 @@ function QuestionCard({ projectId, question, tasks, onSource, onChange }: {
       <p className="check-summary">{[TASK_STATES[task.state], task.member_name ?? task.assignee,
         task.due_on ? displayDate(task.due_on) : task.due_quote].filter(Boolean).join(' · ')}</p>
     </div>}
+    {notice && <p className="check-summary" role="status">{notice}</p>}
     {!question.task_id && question.state !== 'closed' && <div className="question-actions">
-      <button className="button primary" disabled={saving} onClick={() => void save(() => setQuestionTask(projectId, question.id, {}))}>Создать поручение</button>
+      <button className="button primary" disabled={saving} onClick={() => void save(() => setQuestionTask(projectId, question.id, {}), 'Поручение создано')}>Создать поручение</button>
       {tasks.length > 0 && <form className="board-filters" onSubmit={(event) => {
         event.preventDefault();
         if (selectedTask) void save(() => setQuestionTask(projectId, question.id, { task_id: selectedTask }));
@@ -75,16 +80,18 @@ function QuestionCard({ projectId, question, tasks, onSource, onChange }: {
 
 export function Questions({ projectId, sources, onSource }: { projectId: string; sources: Source[]; onSource: OpenSource }) {
   const read = useCallback((signal: AbortSignal) => getQuestions(projectId, signal), [projectId]);
-  const { view, busy, problem, run, reload } = useCheck(`${projectId}-${sources.length}`, read, () => startQuestions(projectId));
+  const { view, busy, problem, run, reload, applyView } = useCheck(`${projectId}-${sources.length}`, read, () => startQuestions(projectId));
   const [state, setState] = useState(() => new URLSearchParams(location.search).has('source') ? 'all' : 'active');
   const [sourceId, setSourceId] = useState(() => new URLSearchParams(location.search).get('source') ?? 'all');
+  const [sort, setSort] = useState<BoardSort>('newest');
   const canCollect = sources.some((source) => TASK_SOURCE_KINDS.has(source.kind));
   const questions = view?.result?.questions ?? [];
   const tasks = view?.tasks?.actions ?? [];
   const target = location.hash.slice(1);
   const listed = questions.filter((question) => target === `question-${question.id}` || (
     (state === 'all' || (state === 'active' ? question.state !== 'closed' : state === question.state))
-    && (sourceId === 'all' || question.mentions.some((mention) => mention.document_id === sourceId))));
+    && (sourceId === 'all' || question.mentions.some((mention) => mention.document_id === sourceId))))
+    .sort((left, right) => compareBoardDates(left, right, sort) || left.id.localeCompare(right.id));
   const questionSources = new Set(questions.flatMap((question) => question.mentions.map((mention) => mention.document_id)));
   useEffect(() => {
     if (view?.result && target.startsWith('question-')) document.getElementById(target)?.scrollIntoView({ block: 'center' });
@@ -99,6 +106,7 @@ export function Questions({ projectId, sources, onSource }: { projectId: string;
     {!canCollect && <div className="panel decision-empty">Добавьте источник, чтобы собрать вопросы.</div>}
     {view?.status === 'complete' && !questions.length && <div className="panel decision-empty">В источниках проекта пока нет открытых вопросов.</div>}
     {questions.length > 0 && <div className="board-filters" aria-label="Фильтры открытых вопросов">
+      <BoardSortField sort={sort} onChange={setSort} />
       <label>Статус<select value={state} onChange={(event) => setState(event.target.value)}>
         <option value="active">Незакрытые</option><option value="all">Все статусы</option>
         {Object.entries(STATES).map(([value, name]) => <option key={value} value={value}>{name}</option>)}
@@ -110,6 +118,6 @@ export function Questions({ projectId, sources, onSource }: { projectId: string;
       </select></label>
     </div>}
     {questions.length > 0 && !listed.length && <div className="panel decision-empty">По выбранным фильтрам вопросов нет.</div>}
-    {listed.map((question) => <QuestionCard key={question.id} projectId={projectId} question={question} tasks={tasks} onSource={onSource} onChange={reload} />)}
+    {listed.map((question) => <QuestionCard key={question.id} projectId={projectId} question={question} tasks={tasks} onSource={onSource} onChange={applyView} />)}
   </section>;
 }

@@ -67,6 +67,8 @@ class ReviewedAction(MatchedAction):
     member_name: str | None = None
     due_on: date | None = None
     overdue: bool = False
+    created_at: datetime | None = None
+    source_uploaded_at: datetime | None = None
 
 
 class TaskReport(BaseModel):

@@ -90,6 +90,7 @@ class DecisionEvent(BaseModel):
     statement: str
     status: DecisionStatus
     date: calendar_date | None = None
+    source_uploaded_at: datetime | None = Field(default=None, exclude_if=lambda value: value is None)
     people: list[str]
     evidence: DecisionEvidence
 

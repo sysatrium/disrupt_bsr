@@ -4,6 +4,8 @@ import type { FormEvent } from 'react';
 import { acceptInvitation, addMember, getMyTasks, getTeam, renewInvitation } from './api';
 import type { AssignedTask, Invitation, Member } from './api';
 import { displayDate, TASK_STATES } from './project-checks';
+import { BoardSortField, CreationDate, compareBoardDates } from './board-dates';
+import type { BoardSort } from './board-dates';
 
 function errorText(error: unknown) {
   return error instanceof Error ? error.message : 'Действие недоступно. Попробуйте ещё раз.';
@@ -78,6 +80,7 @@ export function MyTasks({ invitation, onAccepted }: { invitation: string | null;
   const [problem, setProblem] = useState('');
   const [busy, setBusy] = useState(false);
   const [filter, setFilter] = useState('open');
+  const [sort, setSort] = useState<BoardSort>('newest');
 
   useEffect(() => {
     if (invitation) return;
@@ -105,7 +108,8 @@ export function MyTasks({ invitation, onAccepted }: { invitation: string | null;
     finally { setBusy(false); }
   }
 
-  const visible = tasks?.filter((task) => filter === 'all' || (filter === 'open' ? ['new', 'in_progress'].includes(task.state) : filter === task.state));
+  const visible = tasks?.filter((task) => filter === 'all' || (filter === 'open' ? ['new', 'in_progress'].includes(task.state) : filter === task.state))
+    .sort((left, right) => compareBoardDates(left, right, sort) || left.id.localeCompare(right.id));
   return <div className="page">
     <div className="page-heading"><div><h1>{invitation ? 'Приглашение в команду' : 'Мои поручения'}</h1>
       <p>{invitation ? 'Примите приглашение в браузере, в котором будете смотреть назначения.' : 'Поручения, назначенные вам в проектах.'}</p></div></div>
@@ -115,13 +119,14 @@ export function MyTasks({ invitation, onAccepted }: { invitation: string | null;
     {!!tasks?.length && <div className="board-filters"><label>Статус<select value={filter} onChange={(event) => setFilter(event.target.value)}>
       <option value="open">Открытые</option><option value="all">Все статусы</option>
       {Object.entries(TASK_STATES).map(([state, label]) => <option key={state} value={state}>{label}</option>)}
-    </select></label></div>}
+    </select></label><BoardSortField sort={sort} onChange={setSort} /></div>}
     {visible?.length === 0 && <p className="panel decision-empty">{tasks?.length ? 'По выбранному статусу поручений нет.' : 'Вам пока ничего не назначили.'}</p>}
     {visible?.map((task) => <article className="panel project-check-card assigned-card" key={task.id}>
       <div className="section-intro"><span className="tile-icon"><ClipboardList size={20} /></span><div><h2>{task.action}</h2><p>{task.project}</p></div></div>
       <div className="project-check-tags"><span className="decision-status proposed">{TASK_STATES[task.state]}</span>
+        <CreationDate item={task} />
         {task.overdue && <span className="decision-status disputed">Просрочено</span>}
-        {task.due_on && <span>{displayDate(task.due_on)}</span>}</div>
+        {task.due_on && <span>Срок · {displayDate(task.due_on)}</span>}</div>
     </article>)}
   </div>;
 }

@@ -224,6 +224,7 @@ button svg, a svg { flex: none; }
 .decision-card.active-decision { border-color: #cee3d7; background: #f2faf5; }
 .decision-summary .decision-card.disputed { border-color: #f0dfc0; background: #fffcf4; }
 .decision-card-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; color: var(--muted); font-size: 11px; }
+.card-date { color: var(--muted); font-size: 12px; font-weight: 650; }
 .decision-status { display: inline-flex; gap: 4px; align-items: center; padding: 3px 7px; border-radius: 6px; font-size: 11px; font-weight: 720; }
 .decision-status.confirmed { color: #225840; background: #dfefe5; }
 .decision-status.proposed { color: #4c388b; background: #eee8ff; }

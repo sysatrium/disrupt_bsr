@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from .claim_checks import BoardClaim, BoardClaimsResult, Verdict, claim_fact_key, is_current_action
 from .db import AnalysisJob, Document, Project, ProjectClaim, ProjectQuestion, ProjectTask, TeamMember
 from .decisions import overlaps
-from .history import HISTORY_KINDS, MONTHS, snapshot_ids, snapshot_jobs, snapshot_results
+from .history import HISTORY_KINDS, MONTHS, first_source_upload, snapshot_ids, snapshot_jobs, snapshot_results, source_upload_times
 from .questions import Question, QuestionsResult, question_rows
 from .schemas import DecisionEvidence, Status, TaskMark
 from .task_checks import TASK_RESULT_VERSION, MatchedAction, ReviewedAction, TaskReport, TaskResult, action_key, distinct_evidence
@@ -54,6 +54,8 @@ class AssignedTask(BaseModel):
     state: TaskState
     due_on: date | None
     overdue: bool
+    created_at: datetime | None = None
+    source_uploaded_at: datetime | None = None
 
 
 class ProjectRun(BaseModel):
@@ -269,12 +271,14 @@ def project_task_report(db: Session, project: Project, result: TaskResult, check
     timezone = ZoneInfo(project.timezone)
     now = datetime.now(UTC)
     names = {member.id: member.name for member in db.scalars(select(TeamMember).where(TeamMember.project_id == project.id))}
+    uploads = source_upload_times(db, project.id)
     actions = []
     for row in visible_task_rows(db, project.id):
         data = MatchedAction.model_validate(row.data)
         due_on = deadline(data)
         actions.append(ReviewedAction(
             **data.model_dump(), id=row.id, state=row.state, member_id=row.member_id, member_name=names.get(row.member_id),
+            created_at=row.created_at, source_uploaded_at=first_source_upload(data.references(), uploads),
             due_on=due_on, overdue=is_overdue(due_on, row.state, now.astimezone(timezone).date()),
             issues=task_issues(data.card, now, timezone, project.stale_after_days) if result.registry_id and data.origin == "source" else [],
         ))

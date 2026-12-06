@@ -7,11 +7,11 @@ from sqlalchemy import select
 
 from backend.api import app
 from backend.claim_checks import BoardClaimsDraft, ground_board_claims
-from backend.db import AnalysisJob, ProjectTask, SessionFactory
+from backend.db import AnalysisJob, ProjectQuestion, ProjectTask, SessionFactory
 from backend.decisions import HistorySource, add_source_decisions, prepare_history
 from backend.project_boards import queue_scheduled_tasks, scheduled_tasks, store_tasks, visible_task_rows
 from backend.questions import QuestionsDraft, ground_questions
-from backend.schemas import DecisionHistory, Finding
+from backend.schemas import DecisionEvent, DecisionEvidence, DecisionHistory, DecisionTopic, Finding
 from backend.task_checks import TaskDraft, TaskInputs, TaskResult, add_source_tasks, ground_actions
 from backend.worker import ClaimedJob, publish
 
@@ -135,15 +135,20 @@ def test_open_questions_group_mentions_and_only_close_when_answer_is_confirmed()
         question = owner.get(f'{project}/questions').json()['result']['questions'][0]
         path = f"{project}/questions/{question['id']}"
         assert question['state'] == 'open'
+        assert question['created_at'] and question['source_uploaded_at']
         assert outsider.get(f'{project}/questions').status_code == 404
         assert owner.post(f'{path}/confirm', json={}).status_code == 422
-        linked = owner.post(f'{path}/task', json={}).json()['result']['questions'][0]
+        saved = owner.post(f'{path}/task', json={}).json()
+        linked = saved['result']['questions'][0]
         assert linked['state'] == 'waiting'
         task_id = linked['task_id']
         assert owner.post(f'{path}/task', json={}).json()['result']['questions'][0]['task_id'] == task_id
-        assert owner.get(f'{project}/tasks').json()['result']['actions'][0]['id'] == task_id
+        task = owner.get(f'{project}/tasks').json()['result']['actions'][0]
+        assert task['id'] == task_id and task['created_at'] and task['source_uploaded_at']
+        assert saved['tasks']['actions'][0]['created_at'] == task['created_at']
         owner.patch(f'{project}/tasks/{task_id}', json={'state': 'done'}).raise_for_status()
         assert owner.get(f'{project}/questions').json()['result']['questions'][0]['state'] == 'waiting'
+        assert owner.get(f'{project}/tasks').json()['result']['actions'][0]['created_at'] == task['created_at']
 
         second = upload(owner, project, 'followup.txt', 'note', 'Кто согласовывает график смен поддержки?', date(2026, 12, 2))
         answer = upload(owner, project, 'approval.txt', 'decision', 'Смены поддержки утверждает Марина.', date(2026, 12, 3))
@@ -155,6 +160,7 @@ def test_open_questions_group_mentions_and_only_close_when_answer_is_confirmed()
         result = owner.get(f'{project}/questions').json()['result']['questions']
         assert len(result) == 1 and (result[0]['id'], result[0]['state']) == (question['id'], 'waiting')
         assert len(result[0]['mentions']) == 2
+        assert result[0]['created_at'] == question['created_at']
         assert owner.get(f'{project}/documents/{second.document_id}').json()['question_marks'][0]['action_id'] == question['id']
         suggestion = result[0]['suggested_answer']
         assert owner.post(f'{path}/confirm', json={'suggestion': {**suggestion, 'text': 'Другой ответ'}}).status_code == 409
@@ -173,6 +179,35 @@ def test_open_questions_group_mentions_and_only_close_when_answer_is_confirmed()
         result = owner.post(f'{other_path}/task', json={'task_id': task_id}).json()['result']['questions']
         assert next(item for item in result if item['id'] == other['id'])['task_id'] == task_id
         owner.post(f'{other_path}/confirm', json={'text': 'В папке проекта'}).raise_for_status()
+        with SessionFactory.begin() as db:
+            db.get(ProjectTask, UUID(task_id)).created_at = None
+            db.get(ProjectQuestion, UUID(other['id'])).created_at = None
+        legacy = owner.get(f'{project}/questions').json()
+        assert legacy['tasks']['actions'][0]['created_at'] is None
+        assert legacy['tasks']['actions'][0]['source_uploaded_at'] == task['source_uploaded_at']
+        legacy_question = next(item for item in legacy['result']['questions'] if item['id'] == other['id'])
+        assert legacy_question['created_at'] is None and legacy_question['source_uploaded_at'] == other['source_uploaded_at']
+
+
+def test_decision_date_distinguishes_event_from_source_upload():
+    with TestClient(app) as owner:
+        project, project_id = project_for(owner)
+        first = upload(owner, project, 'dated.txt', 'minutes', 'Согласовали проверку.', date(2026, 12, 1))
+        written = owner.post(f'{project}/documents', params={'name': 'undated.txt', 'kind': 'minutes'},
+                             headers={'Idempotency-Key': str(uuid4())}, content='Согласовали сверку.'.encode()).json()
+        events = [DecisionEvent(status='confirmed', date=day, statement=text, people=[], evidence=DecisionEvidence(
+            document_id=doc_id, document_name=name, line_from=1, line_to=1, quote=text,
+        )) for doc_id, name, day, text in [(first.document_id, first.name, first.day, first.content),
+                                          (UUID(written['id']), written['name'], None, 'Согласовали сверку.')]]
+        with SessionFactory() as db:
+            run = db.scalar(select(AnalysisJob).where(AnalysisJob.project_id == project_id, AnalysisJob.step == 'history')
+                            .order_by(AnalysisJob.history_version.desc()).limit(1))
+        finish(str(run.id), DecisionHistory(topics=[DecisionTopic(title='Контроль сверки', current=events[1], events=events)]))
+        topic = owner.get(f'{project}/decisions').json()['history']['topics'][0]
+        assert topic['events'][0]['date'] == '2026-12-01'
+        assert 'source_uploaded_at' not in topic['events'][0]
+        assert topic['events'][1]['date'] is None
+        assert topic['events'][1]['source_uploaded_at'] == written['created_at'] == topic['current']['source_uploaded_at']
 
 
 def test_verified_source_actions_and_decisions_fill_gaps_without_using_a_question_as_a_task():

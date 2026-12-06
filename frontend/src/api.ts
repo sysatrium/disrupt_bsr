@@ -52,6 +52,7 @@ export interface DecisionEvent {
   statement: string;
   status: 'confirmed' | 'proposed' | 'disputed';
   date: string | null;
+  source_uploaded_at?: string | null;
   people: string[];
   evidence: Evidence;
 }
@@ -109,6 +110,9 @@ export interface TaskAction {
   member_name: string | null;
   due_on: string | null;
   overdue: boolean;
+  origin: 'source' | 'source_finding' | 'question';
+  created_at: string | null;
+  source_uploaded_at: string | null;
 }
 
 export type TaskState = 'new' | 'in_progress' | 'done' | 'cancelled';
@@ -131,6 +135,8 @@ export interface AssignedTask {
   state: TaskState;
   due_on: string | null;
   overdue: boolean;
+  created_at: string | null;
+  source_uploaded_at: string | null;
 }
 
 export interface ProjectRun {
@@ -164,6 +170,8 @@ export interface ProjectQuestion {
   mentions: Evidence[];
   suggested_answer: QuestionAnswer | null;
   confirmed_answer: QuestionAnswer | null;
+  created_at: string | null;
+  source_uploaded_at: string | null;
 }
 
 export type QuestionsView = SnapshotCheck<{ questions: ProjectQuestion[]; partial: boolean }> & { tasks: TasksView['result'] };
