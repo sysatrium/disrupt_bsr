@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, datetime
 import re
 from uuid import UUID
 
@@ -6,7 +6,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from .db import AnalysisJob, Document, Project
-from .schemas import DecisionHistoryView
+from .schemas import DecisionEvidence, DecisionHistory, DecisionHistoryView
 
 HISTORY_KINDS = {"note", "document", "minutes", "transcript", "decision", "correspondence"}
 REPEAT_KINDS = {"note", "minutes", "transcript"}
@@ -41,6 +41,14 @@ def snapshot_ids(db: Session, project_id: UUID, kinds: set[str]) -> list[str]:
     )]
 
 
+def source_upload_times(db: Session, project_id: UUID) -> dict[UUID, datetime]:
+    return dict(db.execute(select(Document.id, Document.created_at).where(Document.project_id == project_id)).all())
+
+
+def first_source_upload(references: list[DecisionEvidence], uploads: dict[UUID, datetime]) -> datetime | None:
+    return min((uploads[ref.document_id] for ref in references if ref.document_id in uploads), default=None)
+
+
 def snapshot_jobs(project: Project, step: str, subject: UUID | None = None):
     jobs = select(AnalysisJob).where(
         AnalysisJob.project_id == project.id, AnalysisJob.step == step,
@@ -73,8 +81,15 @@ def history_view(db: Session, project: Project) -> DecisionHistoryView:
     latest, published = snapshot_results(db, project, "history")
     if not latest:
         return DecisionHistoryView(status="idle")
+    history = DecisionHistory.model_validate(published.result) if published else None
+    if history:
+        uploads = source_upload_times(db, project.id)
+        for topic in history.topics:
+            for event in [*topic.events, *([topic.current] if topic.current else [])]:
+                if event.date is None:
+                    event.source_uploaded_at = uploads.get(event.evidence.document_id)
     return DecisionHistoryView(
         status=latest.status,
-        history=published.result if published else None,
+        history=history,
         from_previous_snapshot=bool(published and published.id != latest.id),
     )

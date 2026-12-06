@@ -7,6 +7,10 @@
     "timezone": "Europe/Moscow",
     "stale_after_days": 7
   },
+  "team": {
+    "owner": "Вы (владелец)",
+    "participants": ["Ирина", "Олег", "Вера", "Марина", "Денис"]
+  },
   "seed": [
     {"path": "documents/01-kickoff.txt", "kind": "minutes", "meeting_key": "M01", "meeting_date": "2026-11-02"},
     {"path": "documents/02-regions.txt", "kind": "minutes", "meeting_key": "M02", "meeting_date": "2026-11-06"},

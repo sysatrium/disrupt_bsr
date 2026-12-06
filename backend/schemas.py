@@ -21,6 +21,11 @@ class ProjectView(BaseModel):
     created_at: datetime
     demo_package: str | None = None
     demo_version: str | None = None
+    generation: int = 1
+
+
+class DemoReset(BaseModel):
+    generation: StrictInt = Field(ge=1)
 
 
 class FindingDraft(BaseModel):
@@ -68,6 +73,9 @@ class DocumentDetail(DocumentView):
     result: AnalysisResult | None
     finished_at: datetime | None
     task_marks: list[TaskMark] = Field(default_factory=list)
+    claim_marks: list[TaskMark] = Field(default_factory=list)
+    question_marks: list[TaskMark] = Field(default_factory=list)
+    boards_pending: bool = False
 
 
 class DecisionEvidence(BaseModel):
@@ -82,6 +90,7 @@ class DecisionEvent(BaseModel):
     statement: str
     status: DecisionStatus
     date: calendar_date | None = None
+    source_uploaded_at: datetime | None = Field(default=None, exclude_if=lambda value: value is None)
     people: list[str]
     evidence: DecisionEvidence
 

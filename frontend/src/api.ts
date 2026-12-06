@@ -4,6 +4,7 @@ export interface Project {
   created_at: string;
   demo_package: string | null;
   demo_version: string | null;
+  generation: number;
 }
 
 export type Status = 'queued' | 'running' | 'complete' | 'failed';
@@ -34,6 +35,9 @@ export interface SourceDetail extends Source {
   result: { findings: Finding[]; partial?: boolean } | null;
   finished_at: string | null;
   task_marks?: { action_id: string; title: string; line_from: number; line_to: number }[];
+  claim_marks?: SourceDetail['task_marks'];
+  question_marks?: SourceDetail['task_marks'];
+  boards_pending?: boolean;
 }
 
 export interface Evidence {
@@ -48,6 +52,7 @@ export interface DecisionEvent {
   statement: string;
   status: 'confirmed' | 'proposed' | 'disputed';
   date: string | null;
+  source_uploaded_at?: string | null;
   people: string[];
   evidence: Evidence;
 }
@@ -100,6 +105,48 @@ export interface TaskAction {
     evidence: Evidence;
   } | null;
   issues: ('missing' | 'overdue' | 'stale')[];
+  state: TaskState;
+  member_id: string | null;
+  member_name: string | null;
+  due_on: string | null;
+  overdue: boolean;
+  origin: 'source' | 'source_finding' | 'question';
+  created_at: string | null;
+  source_uploaded_at: string | null;
+}
+
+export type TaskState = 'new' | 'in_progress' | 'done' | 'cancelled';
+
+export interface Member {
+  id: string;
+  name: string;
+  joined: boolean;
+  invited: boolean;
+}
+
+export interface Invitation extends Member {
+  token: string;
+}
+
+export interface AssignedTask {
+  id: string;
+  project: string;
+  action: string;
+  state: TaskState;
+  due_on: string | null;
+  overdue: boolean;
+  created_at: string | null;
+  source_uploaded_at: string | null;
+}
+
+export interface ProjectRun {
+  id: string;
+  step: string;
+  status: Status;
+  attempts: number;
+  created_at: string;
+  finished_at: string | null;
+  overdue_count: number | null;
 }
 
 export type TasksView = SnapshotCheck<{
@@ -108,6 +155,26 @@ export type TasksView = SnapshotCheck<{
   checked_at: string;
   partial: boolean;
 }> & { registry_name: string | null };
+
+export interface QuestionAnswer {
+  text: string;
+  evidence: Evidence | null;
+  confirmed_at: string | null;
+}
+
+export interface ProjectQuestion {
+  id: string;
+  question: string;
+  state: 'open' | 'waiting' | 'closed';
+  task_id: string | null;
+  mentions: Evidence[];
+  suggested_answer: QuestionAnswer | null;
+  confirmed_answer: QuestionAnswer | null;
+  created_at: string | null;
+  source_uploaded_at: string | null;
+}
+
+export type QuestionsView = SnapshotCheck<{ questions: ProjectQuestion[]; partial: boolean }> & { tasks: TasksView['result'] };
 
 export interface CheckedClaim {
   assertion: string;
@@ -118,6 +185,22 @@ export interface CheckedClaim {
 }
 
 export type ClaimsView = SnapshotCheck<{ claims: CheckedClaim[]; partial: boolean }>;
+
+export interface BoardClaim extends CheckedClaim {
+  id: string;
+  stated_on: string | null;
+  mentions: Evidence[];
+  mention_dates: Record<string, string | null>;
+  history: {
+    run_id: string;
+    checked_at: string;
+    verdict: CheckedClaim['verdict'];
+    explanation: string;
+    evidence: Evidence[];
+  }[];
+}
+
+export type ClaimBoard = SnapshotCheck<{ claims: BoardClaim[]; partial: boolean }>;
 
 export interface MinutesSummary {
   id: string;
@@ -170,12 +253,22 @@ export function startDemo(requestKey: string) {
   return request<Project>('/projects/demo', { method: 'POST', headers: { 'Idempotency-Key': requestKey } });
 }
 
+export function resetDemo(project: Project) {
+  return request<Project>(`/projects/${project.id}/demo-reset`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ generation: project.generation }),
+  });
+}
+
 export function addDemoMaterial(projectId: string, kind: 'transcript' | 'minutes_draft') {
   return request<Source>(`/projects/${projectId}/demo-materials/${kind}`, { method: 'POST' });
 }
 
 export function getDecisionHistory(projectId: string, signal?: AbortSignal) {
   return request<DecisionHistoryView>(`/projects/${projectId}/decisions`, { signal });
+}
+
+export function retryDecisionHistory(projectId: string) {
+  return request<DecisionHistoryView>(`/projects/${projectId}/decisions`, { method: 'POST' });
 }
 
 export function getRepeats(projectId: string, signal?: AbortSignal) {
@@ -190,8 +283,70 @@ export function getTasks(projectId: string, signal?: AbortSignal) {
   return request<TasksView>(`/projects/${projectId}/tasks`, { signal });
 }
 
+export function getQuestions(projectId: string, signal?: AbortSignal) {
+  return request<QuestionsView>(`/projects/${projectId}/questions`, { signal });
+}
+
+export function startQuestions(projectId: string) {
+  return request<QuestionsView>(`/projects/${projectId}/questions`, { method: 'POST' });
+}
+
+export function setQuestionTask(projectId: string, questionId: string, data: { task_id?: string; title?: string }) {
+  return request<QuestionsView>(`/projects/${projectId}/questions/${questionId}/task`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data),
+  });
+}
+
+export function confirmQuestion(projectId: string, questionId: string, data: { text?: string; suggestion?: QuestionAnswer }) {
+  return request<QuestionsView>(`/projects/${projectId}/questions/${questionId}/confirm`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data),
+  });
+}
+
 export function startTasks(projectId: string) {
   return request<TasksView>(`/projects/${projectId}/tasks`, { method: 'POST' });
+}
+
+export function updateTask(projectId: string, taskId: string, change: { state?: TaskState; member_id?: string | null }) {
+  return request<TasksView>(`/projects/${projectId}/tasks/${taskId}`, {
+    method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(change),
+  });
+}
+
+export function getTeam(projectId: string, signal?: AbortSignal) {
+  return request<Member[]>(`/projects/${projectId}/team`, { signal });
+}
+
+export function addMember(projectId: string, name: string) {
+  return request<Invitation>(`/projects/${projectId}/team`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name }),
+  });
+}
+
+export function renewInvitation(projectId: string, memberId: string) {
+  return request<Invitation>(`/projects/${projectId}/team/${memberId}/invitation`, { method: 'POST' });
+}
+
+export function acceptInvitation(token: string) {
+  return request<Member>('/team/accept', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token }),
+  });
+}
+
+export function getMyTasks(signal?: AbortSignal) {
+  return request<AssignedTask[]>('/my-tasks', { signal });
+}
+
+export function getClaimBoard(projectId: string, signal?: AbortSignal) {
+  return request<ClaimBoard>(`/projects/${projectId}/claim-board`, { signal });
+}
+
+export function getProjectRuns(projectId: string, signal?: AbortSignal) {
+  return request<ProjectRun[]>(`/projects/${projectId}/runs`, { signal });
+}
+
+export function startClaimBoard(projectId: string) {
+  return request<ClaimBoard>(`/projects/${projectId}/claim-board`, { method: 'POST' });
 }
 
 export function getClaims(projectId: string, transcriptId: string, signal?: AbortSignal) {

@@ -66,16 +66,18 @@ def test_new_checks_use_scoped_idempotent_snapshots_and_validate_registry():
         assert guest.get(f'/api/projects/{other}/claims', params=scope).status_code == 404
         assert guest.post(claims_uri, params={'transcript_id': original}).status_code == 404
         assert guest.get(path + '/decisions').json()['status'] == 'queued'
+        with SessionFactory.begin() as db:
+            db.get(AnalysisJob, UUID(tasks['run_id'])).status = 'running'
         second_registry = upload('registry-new.csv', 'task_register', HEADER + 'K,Задача,done,,,\n').json()['id']
-        next_tasks = guest.post(path + '/tasks').json()
+        next_tasks = guest.get(path + '/tasks').json()
         assert next_tasks['run_id'] != tasks['run_id']
 
         with SessionFactory() as db:
             jobs = {str(job.id): job.snapshot for job in db.scalars(select(AnalysisJob).where(
                 AnalysisJob.project_id == UUID(project), AnalysisJob.step.in_(['tasks', 'claims']),
             ))}
-        assert jobs[tasks['run_id']] == [transcript, first_registry]
-        assert jobs[next_tasks['run_id']] == [transcript, second_registry]
+        assert jobs[tasks['run_id']] == [transcript, original, first_registry]
+        assert jobs[next_tasks['run_id']] == [transcript, original, second_registry]
         assert jobs[claims['run_id']] == [transcript, original]
 
 

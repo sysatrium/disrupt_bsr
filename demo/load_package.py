@@ -31,6 +31,8 @@ class DemoPackage:
     stale_after_days: int
     seed: tuple[DemoDocument, ...]
     manual_upload: tuple[DemoDocument, ...]
+    owner_name: str | None = None
+    participants: tuple[str, ...] = ()
 
 
 def _read_documents(root: Path, entries: list[dict], kinds: set[str]) -> tuple[DemoDocument, ...]:
@@ -74,6 +76,21 @@ def load_demo_package(manifest_path: Path = DEFAULT_MANIFEST) -> DemoPackage:
     paths = [document.path for document in (*seed, *manual)]
     if len(set(paths)) != len(paths):
         raise ValueError("Документ указан в манифесте несколько раз")
+    team = manifest.get("team")
+    owner_name = None
+    participants = ()
+    if team is not None:
+        if not isinstance(team["participants"], list) or not all(
+            isinstance(name, str) for name in [team["owner"], *team["participants"]]
+        ):
+            raise ValueError("Укажите имя владельца и список имён участников")
+        names = [name.strip() for name in [team["owner"], *team["participants"]]]
+        if any(not name or len(name) > 100 for name in names) or len(names) > 50:
+            raise ValueError("Нужно от 1 до 50 имён участников длиной до 100 знаков")
+        if len({name.casefold() for name in names}) != len(names):
+            raise ValueError("Имена участников в демокомплекте не должны повторяться")
+        owner_name, *other_names = names
+        participants = tuple(other_names)
     return DemoPackage(
         package_id=manifest["package_id"],
         version=manifest["version"],
@@ -82,6 +99,8 @@ def load_demo_package(manifest_path: Path = DEFAULT_MANIFEST) -> DemoPackage:
         stale_after_days=project["stale_after_days"],
         seed=seed,
         manual_upload=manual,
+        owner_name=owner_name,
+        participants=participants,
     )
 
 

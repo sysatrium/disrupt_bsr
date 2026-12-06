@@ -1,12 +1,13 @@
 import { AlertTriangle, ArrowUpRight, CheckCircle2, History, LoaderCircle } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { getDecisionHistory } from './api';
+import { getDecisionHistory, retryDecisionHistory } from './api';
 import type { DecisionEvent, DecisionHistoryView, Evidence } from './api';
 
 const LABELS: Record<DecisionEvent['status'], string> = {
   confirmed: 'Согласовано', proposed: 'Предложение', disputed: 'Расхождение',
 };
 const dateFormat = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
+const uploadFormat = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'long', year: 'numeric' });
 
 export function EvidenceLink({ projectId, evidence: source, onSource }: {
   projectId: string; evidence: Evidence; onSource: (id: string, fragment: string) => void;
@@ -31,7 +32,10 @@ function DecisionCard({ projectId, event, current = false, onSource }: {
         {current && <CheckCircle2 size={13} />}
         {current ? 'Действующее решение' : LABELS[event.status]}
       </span>
-      {event.date && <time dateTime={event.date}>{dateFormat.format(new Date(event.date))}</time>}
+      {event.date ? <time className="card-date" dateTime={event.date}>Дата события · {dateFormat.format(new Date(event.date))}</time>
+        : event.source_uploaded_at ? <time className="card-date" dateTime={event.source_uploaded_at}>
+          Загружен источник · {uploadFormat.format(new Date(event.source_uploaded_at))}</time>
+        : <span className="card-date">Дата события неизвестна</span>}
     </div>
     <p className="decision-statement">{event.statement}</p>
     {event.people.length > 0 && <p className="decision-people">{event.people.join(', ')}</p>}
@@ -56,9 +60,12 @@ export function Decisions({ projectId, onSource }: {
         if (controller.signal.aborted) return;
         setView(result);
         setError('');
-        if (result.status === 'queued' || result.status === 'running') timer = setTimeout(read, 1400);
+        timer = setTimeout(read, result.status === 'queued' || result.status === 'running' ? 1400 : 8000);
       } catch (problem) {
-        if (!controller.signal.aborted) setError(problem instanceof Error ? problem.message : 'История пока недоступна.');
+        if (!controller.signal.aborted) {
+          setError(problem instanceof Error ? problem.message : 'История пока недоступна.');
+          timer = setTimeout(read, 8000);
+        }
       }
     }
     void read();
@@ -70,12 +77,22 @@ export function Decisions({ projectId, onSource }: {
     <div className="decision-heading"><span className="tile-icon"><History size={22} /></span><div><h2 id="decision-heading">История решений</h2><p>Договорённости, предложения и расхождения с опорой на исходные документы.</p></div></div>
     {error && <div className="alert" role="alert"><AlertTriangle size={17} /><div>{error} <button className="text-button" onClick={() => { setError(''); setRetry((stamp) => stamp + 1); }}>Повторить</button></div></div>}
     {(!view || busy) && !error && <div className="decision-notice" role="status"><LoaderCircle className="spin" size={18} />{busy ? 'Сверяем решения по источникам…' : 'Загружаем историю…'}{view?.from_previous_snapshot && ' Пока показана предыдущая версия.'}</div>}
-    {view?.status === 'failed' && <div className="alert" role="alert"><AlertTriangle size={17} /><div>Не удалось обновить историю. {view.from_previous_snapshot ? 'Показана последняя готовая версия.' : 'Исходные документы доступны во вкладке «Источники».'}</div></div>}
+    {view?.status === 'failed' && <div className="alert" role="alert"><AlertTriangle size={17} /><div>Не удалось обновить историю. {view.from_previous_snapshot ? 'Показана последняя готовая версия.' : 'Исходные документы доступны во вкладке «Источники».'}
+      <button className="text-button" onClick={async () => {
+        try { setView(await retryDecisionHistory(projectId)); setRetry((stamp) => stamp + 1); }
+        catch (problem) { setError(problem instanceof Error ? problem.message : 'История пока недоступна.'); }
+      }}>Повторить анализ</button></div></div>}
     {view?.status === 'idle' && <div className="panel decision-empty">Добавьте протокол или расшифровку, чтобы собрать историю.</div>}
     {view?.history?.partial && <div className="decision-notice">История собрана частично. Для проверки используйте полные тексты источников.</div>}
     {view?.status === 'complete' && view.history?.topics.length === 0 && <div className="panel decision-empty">В источниках пока нет решений с проверяемой цитатой.</div>}
     {view?.history?.topics.map((topic, index) => {
-      const discrepancy = [...topic.events].reverse().find((event) => event.status === 'disputed');
+      const timeline = [...topic.events].sort((first, second) => {
+        const firstDate = first.date ?? first.source_uploaded_at?.slice(0, 10);
+        const secondDate = second.date ?? second.source_uploaded_at?.slice(0, 10);
+        if (!firstDate || !secondDate) return Number(Boolean(secondDate)) - Number(Boolean(firstDate));
+        return firstDate.localeCompare(secondDate);
+      });
+      const discrepancy = [...timeline].reverse().find((event) => event.status === 'disputed');
       return <section className="decision-topic panel" key={`${topic.title}-${index}`}>
         <h3>{topic.title}</h3>
         <div className="decision-summary">
@@ -84,7 +101,7 @@ export function Decisions({ projectId, onSource }: {
         </div>
         <h4>Хронология</h4>
         <ol className="decision-timeline">
-          {topic.events.map((event, eventIndex) => <li key={`${event.evidence.document_id}-${eventIndex}`}><DecisionCard event={event} projectId={projectId} onSource={onSource} /></li>)}
+          {timeline.map((event, eventIndex) => <li key={`${event.evidence.document_id}-${eventIndex}`}><DecisionCard event={event} projectId={projectId} onSource={onSource} /></li>)}
         </ol>
       </section>;
     })}

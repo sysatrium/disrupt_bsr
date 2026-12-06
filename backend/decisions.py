@@ -5,11 +5,11 @@ import re
 from uuid import UUID
 
 from pydantic import BaseModel, Field, PrivateAttr, StrictInt
-from pydantic_ai import Agent, ModelRetry, PromptedOutput, RunContext
+from pydantic_ai import Agent, ModelRetry, PromptedOutput, RunContext, UnexpectedModelBehavior
 from pydantic_ai.models.openai import OpenAIChatModelSettings
 
 from .analysis import configured_model
-from .schemas import DecisionEvent, DecisionEvidence, DecisionHistory, DecisionStatus, DecisionTopic
+from .schemas import DecisionEvent, DecisionEvidence, DecisionHistory, DecisionStatus, DecisionTopic, Finding
 
 
 @dataclass(frozen=True)
@@ -19,6 +19,7 @@ class HistorySource:
     kind: str
     day: date | None
     content: str
+    findings: tuple[Finding, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -49,7 +50,7 @@ class HistoryDraft(BaseModel):
 
 
 MAX_SOURCE_CHARACTERS = 64_000
-_APPROVAL = re.compile(r"\b(?:согласовал\w*|утверд\w*|одобр\w*|решил\w*|постановил\w*|принял\w*|принято|зафиксировали)\b", re.I)
+_APPROVAL = re.compile(r"\b(?:согласовал\w*|утверд\w*|одобр\w*|решил\w*|постановил\w*|принял\w*|принято|зафиксировали|фиксируем)\b", re.I)
 _UNCERTAIN = re.compile(
     r"\b(?:не\s+(?:принимал\w*|согласовал\w*|утверд\w*|решил\w*|одобр\w*)|пока только|"
     r"насколько помню|якобы|предлага\w*|предложил\w*|предварительн\w*)\b",
@@ -98,6 +99,21 @@ def evidence_at(inputs: HistoryInput, number: int, start: int, end: int) -> tupl
         quote=quote,
     )
     return source, evidence
+
+
+def overlaps(left: DecisionEvidence, right: DecisionEvidence) -> bool:
+    return left.document_id == right.document_id and left.line_from <= right.line_to and right.line_from <= left.line_to
+
+
+def source_finding(source: HistorySource, item: Finding) -> DecisionEvidence | None:
+    lines = source.content.split("\n")
+    if not 1 <= item.line_from <= item.line_to <= len(lines):
+        return None
+    quote = "\n".join(lines[item.line_from - 1:item.line_to])
+    if not quote.strip() or quote != item.quote:
+        return None
+    return DecisionEvidence(document_id=source.document_id, document_name=source.name,
+                            line_from=item.line_from, line_to=item.line_to, quote=quote)
 
 
 def exact_evidence(draft: EventDraft, inputs: HistoryInput) -> tuple[HistorySource, DecisionEvidence]:
@@ -198,5 +214,28 @@ def serialize_history_inputs(inputs: HistoryInput) -> str:
 
 async def analyze_history(agent: Agent[HistoryInput, HistoryDraft], sources: tuple[HistorySource, ...]) -> DecisionHistory:
     inputs = prepare_history(sources)
-    result = await agent.run(serialize_history_inputs(inputs), deps=inputs)
-    return build_history(result.output, inputs)
+    try:
+        result = await agent.run(serialize_history_inputs(inputs), deps=inputs)
+    except UnexpectedModelBehavior:
+        salvage = add_source_decisions(DecisionHistory(topics=[], partial=True), sources)
+        if not salvage.topics:
+            raise
+        return salvage
+    return add_source_decisions(build_history(result.output, inputs), sources)
+
+
+def add_source_decisions(history: DecisionHistory, sources: tuple[HistorySource, ...]) -> DecisionHistory:
+    for source in sources:
+        for item in source.findings:
+            if item.kind != "decision" or not _APPROVAL.search(item.quote) or _UNCERTAIN.search(item.quote) or "?" in item.quote:
+                continue
+            evidence = source_finding(source, item)
+            if evidence is None or any(overlaps(evidence, event.evidence) for topic in history.topics for event in topic.events):
+                continue
+            title = item.text.strip()
+            if not title or any(title.casefold() == topic.title.casefold() for topic in history.topics):
+                continue
+            event = DecisionEvent(statement=evidence.quote, status="confirmed", date=source.day, people=[], evidence=evidence)
+            history.topics.append(DecisionTopic(title=title[:100], current=event, events=[event]))
+            history.partial = True
+    return history
