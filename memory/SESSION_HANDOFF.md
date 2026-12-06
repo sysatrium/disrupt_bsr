@@ -3,7 +3,8 @@
 ## Срез
 
 - 6 декабря 2026 года. S0–S9 приняты. Заказчик подтвердил приёмку [PR №10](https://github.com/sysatrium/disrupt_bsr/pull/10). [Сверка пяти кейсов](../docs/RELEASE_REVIEW.md#повторная-проверка-s6)
-- На публичном демо API и worker используют `22137cc`, web — `b9b1d15` из [PR №10](https://github.com/sysatrium/disrupt_bsr/pull/10). Миграция `0011_minutes_delivery`. [Версии и резервная копия](../infrastructure/PRODUCTION.md#демоверсия-s9)
+- В ветке `codex/s10-demo-capacity` расширены лимиты публичного входа. На отдельной базе проверены 500 новых сеансов в час, 50 проектов и 50 документов, а также отказ на каждом следующем запросе. На публичном демо проверили фактические значения и страницу для судей. [PR №11](https://github.com/sysatrium/disrupt_bsr/pull/11) · [Критерии S10](../docs/DEVELOPMENT_PLAN.md#s10-лимиты-публичного-демо)
+- На публичном демо API использует `4f8fa1b`, worker — `22137cc`, web — `b9b1d15`. Миграция `0011_minutes_delivery`. [Версии и резервная копия](../infrastructure/PRODUCTION.md#демоверсия-s10)
 
 ## Выполнено
 
@@ -46,4 +47,4 @@
 
 ## Следующий шаг
 
-Публичное демо готово к проверке судьями. Каждый проверяющий начинает со своей учебной копии и проходит пять кейсов по маршруту на сайте. [Публичный вход](https://meetings.lumaraapp.ru:8443/) · [Трассировка кейсов](../docs/CASE_TRACEABILITY.md)
+Получить приёмку S10 и влить [PR №11](https://github.com/sysatrium/disrupt_bsr/pull/11). [Критерии S10](../docs/DEVELOPMENT_PLAN.md#s10-лимиты-публичного-демо)
