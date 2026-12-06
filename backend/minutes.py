@@ -1,6 +1,6 @@
 import json
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from typing import Literal
 from uuid import UUID
 
@@ -9,6 +9,7 @@ from pydantic_ai import Agent, ModelRetry, PromptedOutput, RunContext
 from pydantic_ai.models.openai import OpenAIChatModelSettings
 
 from .analysis import configured_model
+from .config import MAX_DOCUMENTS_PER_PROJECT
 from .decisions import HistoryInput, HistorySource, evidence_at, prepare_history, serialize_history_inputs
 from .schemas import DecisionEvidence, Status
 
@@ -20,6 +21,11 @@ ChangeKind = Literal["decision", "assignee", "deadline", "condition", "action", 
 class MinutesCreate(BaseModel):
     transcript_id: UUID
     draft_document_id: UUID | None = None
+    use_source_as_transcript: bool = False
+
+
+class MinutesBatch(BaseModel):
+    items: list[MinutesCreate] = Field(min_length=1, max_length=MAX_DOCUMENTS_PER_PROJECT)
 
 
 class MinutesVote(BaseModel):
@@ -93,6 +99,14 @@ class MinutesSummary(BaseModel):
     created_at: datetime
 
 
+MinutesListStatus = Literal["processing", "review", "ready", "approved", "empty", "failed"]
+
+
+class MinutesListItem(MinutesSummary):
+    meeting_date: date | None
+    status: MinutesListStatus
+
+
 class MinutesView(MinutesSummary):
     version: int
     draft: list[str] | None
@@ -101,6 +115,7 @@ class MinutesView(MinutesSummary):
     generated: MinutesGenerated | None
     changes: list[MinutesChange]
     actions: list[MinutesActionView]
+    finalized_at: datetime | None
 
 
 @dataclass(frozen=True)

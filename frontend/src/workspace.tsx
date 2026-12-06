@@ -3,9 +3,9 @@ import { ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUpRight, AudioLines, Check
 import { useEffect, useId, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { addDemoMaterial, createProject, deleteSource, getProjectRuns, getProjects, getSource, getSources, resetDemo, startDemo, uploadSource } from './api';
-import type { Finding, Project, ProjectRun, Source, SourceDeletion, SourceDetail, SourceKind, Status } from './api';
+import type { Finding, MinutesSummary, Project, ProjectRun, Source, SourceDeletion, SourceDetail, SourceKind, Status } from './api';
 import { Decisions } from './decisions';
-import { Minutes, Repeats } from './meeting-review';
+import { Minutes, MinutesForm, Repeats } from './meeting-review';
 import { Claims, Tasks } from './project-checks';
 import { MyTasks, Team } from './team';
 import { Questions } from './questions';
@@ -246,14 +246,14 @@ export function App() {
   </div>;
 }
 
-function UploadForm({ projectId, onUploaded }: { projectId: string; onUploaded: (source: Source) => void }) {
+function UploadForm({ projectId, fixedKind, onUploaded }: { projectId: string; fixedKind?: SourceKind; onUploaded: (source: Source) => void }) {
   const input = useRef<HTMLInputElement>(null);
   const fieldId = useId();
   const [selection, setSelection] = useState<{ file: File; key: string } | null>(null);
   const [error, setError] = useState('');
   const [dragging, setDragging] = useState(false);
   const [sending, setSending] = useState(false);
-  const [kind, setKind] = useState<SourceKind>('note');
+  const [kind, setKind] = useState<SourceKind>(fixedKind ?? 'note');
   const [meetingDate, setMeetingDate] = useState('');
 
   function selectFile(file?: File) {
@@ -271,7 +271,7 @@ function UploadForm({ projectId, onUploaded }: { projectId: string; onUploaded: 
       setError(`Файл ${extension} должен быть не больше ${format.label}.`);
       return;
     }
-    if (!selection || kind === defaultSourceKind(selection.file.name) || (kind === 'task_register' && extension !== '.csv')) {
+    if (!fixedKind && (!selection || kind === defaultSourceKind(selection.file.name) || (kind === 'task_register' && extension !== '.csv'))) {
       setKind(defaultSourceKind(file.name));
     }
     setSelection({ file, key: crypto.randomUUID() });
@@ -298,7 +298,7 @@ function UploadForm({ projectId, onUploaded }: { projectId: string; onUploaded: 
     {selection && <div className="upload-metadata">
       <div>
         <label htmlFor={`${fieldId}-kind`}>Тип источника</label>
-        <select id={`${fieldId}-kind`} value={kind} onChange={(event) => { setKind(event.target.value as SourceKind); setSelection({ ...selection, key: crypto.randomUUID() }); }} disabled={sending}>
+        <select id={`${fieldId}-kind`} value={kind} onChange={(event) => { setKind(event.target.value as SourceKind); setSelection({ ...selection, key: crypto.randomUUID() }); }} disabled={sending || fixedKind !== undefined}>
           {(Object.keys(SOURCE_KINDS) as SourceKind[]).filter((value) => value !== 'task_register' || sourceExtension(selection.file.name) === '.csv').map((value) => <option key={value} value={value}>{SOURCE_KINDS[value]}</option>)}
         </select>
       </div>
@@ -353,12 +353,16 @@ function Workspace({ project, sourceId, section, reviewId, openSource, openSecti
   const [problem, setProblem] = useState('');
   const [refresh, setRefresh] = useState(0);
   const [uploading, setUploading] = useState(false);
+  const [minutesMode, setMinutesMode] = useState<'picker' | 'upload' | null>(null);
+  const [preferredMinutesSource, setPreferredMinutesSource] = useState('');
+  const [minutesCreated, setMinutesCreated] = useState({ version: 0, count: 0 });
   const [demoUploading, setDemoUploading] = useState(false);
   const [materialProblem, setMaterialProblem] = useState('');
   const [deletion, setDeletion] = useState<{ name: string; result: SourceDeletion } | null>(null);
   const transcriptAdded = sources?.some((item) => item.name === '07-transcript.txt');
   const draftAdded = sources?.some((item) => item.name === '08-draft.txt');
   const showingSources = section === 'sources';
+  const showingMinutes = section === 'minutes';
 
   useEffect(() => {
     const controller = new AbortController();
@@ -376,11 +380,32 @@ function Workspace({ project, sourceId, section, reviewId, openSource, openSecti
     return () => { controller.abort(); clearTimeout(timer); };
   }, [project.id, refresh]);
 
-  function uploaded(source: Source) {
+  function rememberSource(source: Source) {
     setSources((items) => [source, ...(items ?? []).filter((item) => item.id !== source.id)]);
+    setRefresh((stamp) => stamp + 1);
+  }
+
+  function uploaded(source: Source) {
+    rememberSource(source);
     setUploading(false);
     openSource(source.id);
-    setRefresh((stamp) => stamp + 1);
+  }
+
+  function uploadedForMinutes(source: Source) {
+    rememberSource(source);
+    setPreferredMinutesSource(source.id);
+    setMinutesMode('picker');
+  }
+
+  function openMinutesPicker() {
+    setPreferredMinutesSource('');
+    setMinutesMode('picker');
+  }
+
+  function showCreatedMinutes(reviews: MinutesSummary[]) {
+    setMinutesCreated((previous) => ({ version: previous.version + 1, count: reviews.length }));
+    setMinutesMode(null);
+    openSection('minutes', reviews.length === 1 ? reviews[0].id : undefined);
   }
 
   function sourceDeleted(name: string, result: SourceDeletion) {
@@ -396,9 +421,8 @@ function Workspace({ project, sourceId, section, reviewId, openSource, openSecti
     setMaterialProblem('');
     try {
       const material = await addDemoMaterial(project.id, kind);
-      setSources((items) => [material, ...(items ?? []).filter((item) => item.id !== material.id)]);
+      rememberSource(material);
       if (showingSources) openSource(material.id);
-      setRefresh((stamp) => stamp + 1);
     } catch (failure) { setMaterialProblem(formatError(failure)); }
     finally { setDemoUploading(false); }
   }
@@ -406,7 +430,8 @@ function Workspace({ project, sourceId, section, reviewId, openSource, openSecti
   return <div className="page workspace">
     <div className="page-heading">
       <div><h1>{project.title}</h1><p>Источники и проверяемые выводы по проекту</p></div>
-      {(!!sources?.length || !showingSources) && <button className="button primary" onClick={() => setUploading(true)}><Plus size={19} />Добавить источник</button>}
+      {showingMinutes ? <button className="button primary" disabled={!sources} onClick={openMinutesPicker}><Plus size={19} />Новый протокол</button>
+        : (!!sources?.length || !showingSources) && <button className="button primary" onClick={() => setUploading(true)}><Plus size={19} />Добавить источник</button>}
     </div>
     <nav className="workspace-tabs" aria-label="Разделы проекта">
       {WORKSPACE_TABS.map(({ section: tab, label, icon: Icon }) => <button key={tab} className={section === tab ? 'active' : ''}
@@ -433,8 +458,21 @@ function Workspace({ project, sourceId, section, reviewId, openSource, openSecti
     {problem && <Alert>{problem} <button className="text-button" onClick={() => setRefresh((stamp) => stamp + 1)}>Повторить</button></Alert>}
     {section === 'decisions' && <Decisions key={refresh} projectId={project.id} onSource={openSource} />}
     {section === 'repeats' && sources && <Repeats projectId={project.id} sourceCount={sources.filter((item) => ['note', 'minutes', 'transcript'].includes(item.kind)).length} onSource={openSource} />}
-    {section === 'minutes' && sources && <Minutes projectId={project.id} sources={sources} reviewId={reviewId}
-      openReview={(item) => openSection('minutes', item)} onSource={openSource} />}
+    {showingMinutes && sources && <>
+      {minutesCreated.count > 1 && !reviewId && <p className="decision-notice" role="status">Протоколы по выбранным расшифровкам доступны в списке. Новые обрабатываются в фоне.</p>}
+      <Minutes projectId={project.id} sources={sources} reviewId={reviewId} creationVersion={minutesCreated.version}
+        openReview={(item) => openSection('minutes', item)} onSource={openSource} />
+      <Modal open={minutesMode !== null} onOpen={(open) => { if (!open) setMinutesMode(null); }}
+        title={minutesMode === 'upload' ? 'Загрузить расшифровку' : 'Новый протокол'}
+        description={minutesMode === 'upload' ? 'Файл появится в списке расшифровок этого проекта.' : 'Выберите одну или несколько расшифровок проекта.'}>
+        {minutesMode === 'picker' && <MinutesForm projectId={project.id} sources={sources} preferredSource={preferredMinutesSource}
+          onCreated={showCreatedMinutes} onUpload={() => setMinutesMode('upload')} />}
+        {minutesMode === 'upload' && <>
+          <UploadForm projectId={project.id} fixedKind="transcript" onUploaded={uploadedForMinutes} />
+          <button type="button" className="text-button" onClick={() => setMinutesMode('picker')}><ArrowLeft size={16} />К списку расшифровок</button>
+        </>}
+      </Modal>
+    </>}
     {section === 'tasks' && sources && <Tasks key={location.search} projectId={project.id} sources={sources} onSource={openSource} />}
     {section === 'questions' && sources && <Questions key={location.search} projectId={project.id} sources={sources} onSource={openSource} />}
     {section === 'claims' && sources && <Claims projectId={project.id} sources={sources} onSource={openSource} />}

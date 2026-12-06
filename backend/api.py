@@ -16,10 +16,11 @@ from demo.load_package import DemoPackage, load_demo_package
 
 from . import config
 from .claim_checks import ClaimsView
-from .db import AnalysisJob, Document, GuestSession, MinutesReview, Project, ProjectClaim, ProjectQuestion, ProjectTask, ResetAnalysisUsage, SessionFactory, TeamMember
+from .db import AnalysisJob, Document, GuestSession, MinutesReview, MinutesShare, Project, ProjectClaim, ProjectQuestion, ProjectTask, ResetAnalysisUsage, SessionFactory, TeamMember
 from .documents import SourceError, extract_text, source_extension, upload_limit
 from .history import CLAIM_SOURCES, HISTORY_KINDS, REPEAT_KINDS, first_source_upload, history_view, queue_history, snapshot_ids, snapshot_jobs, snapshot_results, source_date, source_upload_times
-from .minutes import MinutesCreate, MinutesSummary, MinutesView, MinutesVote
+from .minutes import MinutesBatch, MinutesCreate, MinutesListItem, MinutesSummary, MinutesView, MinutesVote
+from .minutes_delivery import MinutesDelivery, MinutesFinalize, MinutesShareToken, PublishedMinutes, build_publication, finalize_minutes, require_finalized
 from .project_boards import (
     TASK_SOURCES, AssignedTask, ClaimBoardView, InvitationAccept, InvitationView, ProjectRun, TaskUpdate, TeamMemberCreate,
     TeamMemberView, deadline, is_overdue, project_claim_board, project_task_report, queue_board_snapshot,
@@ -27,7 +28,7 @@ from .project_boards import (
 )
 from .questions import Answer, Question, QuestionConfirm, QuestionTaskCreate, QuestionsView, question_rows, questions_view
 from .repeats import RepeatView
-from .reviews import apply_change, draft_input, find_review, review_jobs, review_summary, review_view
+from .reviews import apply_change, draft_input, find_review, list_review_summaries, review_jobs, review_summary, review_view
 from .schemas import AnalysisResult, DecisionHistoryView, DemoReset, DocumentDetail, DocumentView, ProjectCreate, ProjectView, SourceKind, TaskMark
 from .source_lifecycle import SourceDeletion, delete_project_source
 from .task_checks import TASK_RESULT_VERSION, MatchedAction, TaskResult, TasksView, evaluate_tasks, mark_task_mentions
@@ -579,19 +580,15 @@ def start_claims(project_id: UUID, transcript_id: UUID, db: Database, guest: Gue
     return claims_view(db, project, transcript_id)
 
 
-@app.get("/api/projects/{project_id}/minutes", response_model=list[MinutesSummary])
+@app.get("/api/projects/{project_id}/minutes", response_model=list[MinutesListItem])
 def list_minutes(project_id: UUID, db: Database, guest: Guest):
     owned_project(db, guest, project_id)
-    return [review_summary(review) for review in db.scalars(select(MinutesReview).where(
-        MinutesReview.project_id == project_id,
-    ).order_by(MinutesReview.created_at.desc(), MinutesReview.id))]
+    return list_review_summaries(db, project_id)
 
 
-@app.post("/api/projects/{project_id}/minutes", response_model=MinutesView, status_code=202)
-def start_minutes(project_id: UUID, body: MinutesCreate, db: Database, guest: Guest):
-    project = owned_project(db, guest, project_id)
-    db.execute(select(func.pg_advisory_xact_lock(3701692)))
-    transcript = draft_input(db, project.id, body.transcript_id, "transcript")
+def prepare_minutes(db: Session, project: Project, body: MinutesCreate) -> MinutesReview:
+    transcript_kinds = ("transcript", "note", "document") if body.use_source_as_transcript else ("transcript",)
+    transcript = draft_input(db, project.id, body.transcript_id, *transcript_kinds)
     draft = draft_input(db, project.id, body.draft_document_id, "minutes_draft") if body.draft_document_id else None
     if draft and draft.meeting_date and transcript.meeting_date and draft.meeting_date != transcript.meeting_date:
         raise HTTPException(422, "У расшифровки и черновика указаны разные даты встречи.")
@@ -600,8 +597,8 @@ def start_minutes(project_id: UUID, body: MinutesCreate, db: Database, guest: Gu
         MinutesReview.draft_document_id == body.draft_document_id,
     ).order_by(MinutesReview.created_at.desc()).limit(1))
     if previous and all(job.status != "failed" for job in review_jobs(db, previous.id).values()):
-        return review_view(db, previous)
-    check_analysis_quota(db, guest.id, 1 if draft else 2)
+        return previous
+    check_analysis_quota(db, project.owner_id, 1 if draft else 2)
     review = MinutesReview(
         project_id=project.id, transcript_id=transcript.id, draft_document_id=body.draft_document_id,
         version=1 if draft else 0, draft=draft.content.split("\n") if draft else None,
@@ -611,8 +608,28 @@ def start_minutes(project_id: UUID, body: MinutesCreate, db: Database, guest: Gu
     if draft is None:
         db.add(AnalysisJob(project_id=project.id, review_id=review.id, step="minutes_generate"))
     db.add(AnalysisJob(project_id=project.id, review_id=review.id, step="minutes_check"))
+    db.flush()
+    return review
+
+
+@app.post("/api/projects/{project_id}/minutes", response_model=MinutesView, status_code=202)
+def start_minutes(project_id: UUID, body: MinutesCreate, db: Database, guest: Guest):
+    project = owned_project(db, guest, project_id)
+    db.execute(select(func.pg_advisory_xact_lock(3701692)))
+    review = prepare_minutes(db, project, body)
     db.commit()
     return review_view(db, review)
+
+
+@app.post("/api/projects/{project_id}/minutes/batch", response_model=list[MinutesSummary], status_code=202)
+def start_minutes_batch(project_id: UUID, body: MinutesBatch, db: Database, guest: Guest):
+    project = owned_project(db, guest, project_id)
+    if len({item.transcript_id for item in body.items}) != len(body.items):
+        raise HTTPException(422, "Выберите каждую расшифровку один раз.")
+    db.execute(select(func.pg_advisory_xact_lock(3701692)))
+    reviews = [prepare_minutes(db, project, item) for item in body.items]
+    db.commit()
+    return [review_summary(review) for review in reviews]
 
 
 @app.get("/api/projects/{project_id}/minutes/{review_id}", response_model=MinutesView)
@@ -625,6 +642,57 @@ def get_minutes(project_id: UUID, review_id: UUID, db: Database, guest: Guest):
 def vote_minutes(project_id: UUID, review_id: UUID, index: int, body: MinutesVote, db: Database, guest: Guest):
     owned_project(db, guest, project_id)
     return apply_change(db, find_review(db, project_id, review_id, lock=True), index, body)
+
+
+@app.post("/api/projects/{project_id}/minutes/{review_id}/finalize", response_model=MinutesView)
+def approve_minutes(project_id: UUID, review_id: UUID, body: MinutesFinalize, db: Database, guest: Guest):
+    owned_project(db, guest, project_id)
+    return finalize_minutes(db, find_review(db, project_id, review_id, lock=True), body.version)
+
+
+@app.get("/api/projects/{project_id}/minutes/{review_id}/delivery", response_model=MinutesDelivery)
+def minutes_delivery(project_id: UUID, review_id: UUID, db: Database, guest: Guest):
+    owned_project(db, guest, project_id)
+    review = find_review(db, project_id, review_id, lock=True)
+    return MinutesDelivery(minutes=build_publication(db, review), share_active=db.get(MinutesShare, review.id) is not None)
+
+
+@app.post("/api/projects/{project_id}/minutes/{review_id}/share", response_model=MinutesShareToken, status_code=201)
+def issue_minutes_share(project_id: UUID, review_id: UUID, db: Database, guest: Guest):
+    owned_project(db, guest, project_id)
+    review = find_review(db, project_id, review_id, lock=True)
+    require_finalized(review)
+    token = secrets.token_urlsafe(32)
+    share = db.get(MinutesShare, review.id)
+    if share:
+        share.token_hash = token_hash(token)
+    else:
+        db.add(MinutesShare(review_id=review.id, token_hash=token_hash(token)))
+    db.commit()
+    return MinutesShareToken(token=token)
+
+
+@app.delete("/api/projects/{project_id}/minutes/{review_id}/share", status_code=204)
+def revoke_minutes_share(project_id: UUID, review_id: UUID, db: Database, guest: Guest):
+    owned_project(db, guest, project_id)
+    review = find_review(db, project_id, review_id, lock=True)
+    db.execute(delete(MinutesShare).where(MinutesShare.review_id == review.id))
+    db.commit()
+    return Response(status_code=204)
+
+
+@app.get("/api/public/minutes", response_model=PublishedMinutes)
+def read_shared_minutes(db: Database, authorization: Annotated[str, Header()] = ""):
+    scheme, _, token = authorization.partition(" ")
+    if scheme.lower() == "bearer" and len(token) == 43 and token.isascii():
+        # A request already in progress sees one snapshot even if a link or its source is removed concurrently.
+        db.connection(execution_options={"isolation_level": "REPEATABLE READ"})
+        review = db.scalar(select(MinutesReview).join(MinutesShare).where(
+            MinutesShare.token_hash == token_hash(token), MinutesReview.finalized_at.is_not(None),
+        ))
+        if review:
+            return build_publication(db, review)
+    raise HTTPException(404, "Ссылка на протокол недоступна.")
 
 
 @app.post("/api/projects/{project_id}/demo-materials/{kind}", response_model=DocumentView, status_code=202)

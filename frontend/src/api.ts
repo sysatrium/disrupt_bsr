@@ -220,6 +220,11 @@ export interface MinutesSummary {
   created_at: string;
 }
 
+export interface MinutesListItem extends MinutesSummary {
+  meeting_date: string | null;
+  status: 'processing' | 'review' | 'ready' | 'approved' | 'empty' | 'failed';
+}
+
 export type MinutesDecision = 'accepted' | 'rejected';
 
 export interface MinutesView extends MinutesSummary {
@@ -237,6 +242,21 @@ export interface MinutesView extends MinutesSummary {
     evidence: Evidence;
   }[];
   actions: { change_index: number; decision: MinutesDecision; version: number; created_at: string }[];
+  finalized_at: string | null;
+}
+
+export type PublishedCitation = Omit<Evidence, 'document_id'>;
+
+export interface PublishedMinutes {
+  finalized_at: string;
+  meeting_date: string | null;
+  version: number;
+  lines: { number: number; text: string; citation: PublishedCitation | null }[];
+}
+
+export interface MinutesDelivery {
+  minutes: PublishedMinutes;
+  share_active: boolean;
 }
 
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
@@ -247,6 +267,7 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
     if (response.status === 413) throw new Error('Файл слишком большой для загрузки.');
     throw new Error('Не удалось выполнить запрос. Попробуйте ещё раз.');
   }
+  if (response.status === 204) return undefined as T;
   return response.json();
 }
 
@@ -373,17 +394,19 @@ export function startClaims(projectId: string, transcriptId: string) {
 }
 
 export function getMinutesReviews(projectId: string, signal?: AbortSignal) {
-  return request<MinutesSummary[]>(`/projects/${projectId}/minutes`, { signal });
+  return request<MinutesListItem[]>(`/projects/${projectId}/minutes`, { signal });
 }
 
 export function getMinutes(projectId: string, reviewId: string, signal?: AbortSignal) {
   return request<MinutesView>(`/projects/${projectId}/minutes/${reviewId}`, { signal });
 }
 
-export function startMinutes(projectId: string, transcriptId: string, draftId?: string) {
-  return request<MinutesView>(`/projects/${projectId}/minutes`, {
+export function startMinutesBatch(projectId: string, items: {
+  transcript_id: string; draft_document_id: string | null; use_source_as_transcript: boolean;
+}[]) {
+  return request<MinutesSummary[]>(`/projects/${projectId}/minutes/batch`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ transcript_id: transcriptId, draft_document_id: draftId || null }),
+    body: JSON.stringify({ items }),
   });
 }
 
@@ -393,6 +416,29 @@ export function voteMinutes(projectId: string, reviewId: string, index: number, 
   });
 }
 
+export function finalizeMinutes(projectId: string, reviewId: string, version: number) {
+  return request<MinutesView>(`/projects/${projectId}/minutes/${reviewId}/finalize`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ version }),
+  });
+}
+
+export function getMinutesDelivery(projectId: string, reviewId: string, signal?: AbortSignal) {
+  return request<MinutesDelivery>(`/projects/${projectId}/minutes/${reviewId}/delivery`, { signal });
+}
+
+export function issueMinutesShare(projectId: string, reviewId: string) {
+  return request<{ token: string }>(`/projects/${projectId}/minutes/${reviewId}/share`, { method: 'POST' });
+}
+
+export function revokeMinutesShare(projectId: string, reviewId: string) {
+  return request<void>(`/projects/${projectId}/minutes/${reviewId}/share`, { method: 'DELETE' });
+}
+
+export function getSharedMinutes(token: string, signal: AbortSignal) {
+  return request<PublishedMinutes>('/public/minutes', {
+    credentials: 'omit', headers: { Authorization: `Bearer ${token}` }, signal,
+  });
+}
 function sourcePath(projectId: string, sourceId?: string) {
   const path = `/projects/${projectId}/documents`;
   return sourceId ? `${path}/${sourceId}` : path;

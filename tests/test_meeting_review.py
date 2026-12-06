@@ -5,6 +5,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
+from backend import config
 from backend.api import app
 from backend.db import AnalysisJob, MinutesAction, SessionFactory
 from backend.decisions import HistorySource, prepare_history
@@ -93,3 +94,38 @@ def test_repeat_snapshot_deduplicates_and_requires_different_sources():
     ]}]})
     with pytest.raises(ValueError, match="двух разных"):
         ground_repeats(wrong, inputs)
+
+
+def test_minutes_batch_creates_one_review_per_selected_source_and_reuses_it(monkeypatch):
+    monkeypatch.setattr(config, "HOURLY_ANALYSES_PER_SESSION", 0)
+    with TestClient(app) as guest:
+        guest.get("/api/projects").raise_for_status()
+        project = guest.post("/api/projects", json={"title": "Несколько встреч"}).json()["id"]
+        other = guest.post("/api/projects", json={"title": "Другой проект"}).json()["id"]
+        first = upload(guest, project, "первая.txt", "transcript", "Команда согласовала первый этап.")
+        second = upload(guest, project, "вторая.txt", "transcript", "Вера подготовит отчёт к пятнице.")
+        note = upload(guest, project, "заметки.txt", "note", "Анна: Согласовали выпуск в следующий вторник.")
+        foreign = upload(guest, other, "соседняя.txt", "transcript", "Команда завершила подготовку.")
+        path = f"/api/projects/{project}/minutes"
+
+        def start(*items):
+            return guest.post(f"{path}/batch", json={"items": list(items)})
+
+        choice = {"transcript_id": first}
+        assert start(choice, choice).status_code == 422
+        assert start(choice, {"transcript_id": foreign}).status_code == 404
+        assert start(choice, {"transcript_id": note}).status_code == 404
+        assert guest.get(path).json() == []
+
+        inputs = [choice, {"transcript_id": second}, {"transcript_id": note, "use_source_as_transcript": True}]
+        response = start(*inputs)
+        assert response.status_code == 202
+        reviews = response.json()
+        assert [review["transcript_id"] for review in reviews] == [first, second, note]
+        assert len({review["id"] for review in reviews}) == 3
+        assert start(*inputs).json() == reviews
+        assert {review["id"] for review in guest.get(path).json()} == {review["id"] for review in reviews}
+        for review in reviews:
+            detail = guest.get(f"{path}/{review['id']}").json()
+            assert detail["generation"]["status"] == "queued" and detail["check"]["status"] == "waiting"
+        assert guest.get(f"/api/projects/{project}/documents/{note}").json()["kind"] == "note"

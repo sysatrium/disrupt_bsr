@@ -105,6 +105,14 @@ class MinutesReview(Base):
     version: Mapped[int] = mapped_column(default=0)
     draft: Mapped[list[str] | None] = mapped_column(JSONB(none_as_null=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    finalized_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class MinutesShare(Base):
+    __tablename__ = "minutes_shares"
+
+    review_id: Mapped[UUID] = mapped_column(ForeignKey("minutes_reviews.id", ondelete="CASCADE"), primary_key=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
 
 
 class MinutesAction(Base):
