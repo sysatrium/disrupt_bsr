@@ -141,3 +141,12 @@ sudo -n python3 -B stage_tls_certificate.py meetings.lumaraapp.ru \
 | `web` | `sha256:f7a5de6f61c00aeaa99e9be9a3c07ea132027aca7ca7dc643f477c5a50f40d89` |
 
 [Полный маршрут проверки S4](../docs/DEVELOPMENT_PLAN.md#s4-поручения-и-утверждения)
+
+### Демоверсия S5
+
+6 декабря 2026 года обновлены API, worker и web в Compose-проекте `meeting-intelligence-production`. Применена миграция `0005_project_boards`. Архив PostgreSQL проверен через оглавление. Резервные копии базы и конфигурации сохранены в `backups/before-s5.OLZDCr96` перед первым запуском и в `backups/before-s5.GDDh0Lmw` перед обновлением проверки утверждений. Часовые лимиты анализа проверены, для демо оба равны `0`. Другие работающие контейнеры сохранили свои идентификаторы.
+
+| Сервис | Исходный коммит | Digest |
+| --- | --- | --- |
+| API и worker | `4a9bbaa` | `sha256:045d0670892abab4223da68dfa67c7a34b5e9bd706ea1830fb45332718bd0831` |
+| Web | `2242f29` | `sha256:8d5009328b5850ade3a1922655284fa25db3037a5fe6caebf81fe2ba926784ae` |
