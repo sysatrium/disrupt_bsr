@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from .claim_checks import BoardClaim, BoardClaimsResult, Verdict, claim_fact_key, is_current_action
 from .db import AnalysisJob, Document, Project, ProjectClaim, ProjectQuestion, ProjectTask, TeamMember
+from .decisions import overlaps
 from .history import HISTORY_KINDS, MONTHS, snapshot_ids, snapshot_jobs, snapshot_results
 from .questions import Question, QuestionsResult, question_rows
 from .schemas import DecisionEvidence, Status, TaskMark
@@ -127,6 +128,18 @@ def task_rows(db: Session, project_id: UUID) -> list[ProjectTask]:
     return list(db.scalars(select(ProjectTask).where(ProjectTask.project_id == project_id).order_by(ProjectTask.id)))
 
 
+def visible_task_rows(db: Session, project_id: UUID) -> list[ProjectTask]:
+    rows = task_rows(db, project_id)
+    if not any(row.data.get("origin") == "source_finding" for row in rows):
+        return rows
+    linked = set(db.scalars(select(ProjectQuestion.task_id).where(ProjectQuestion.project_id == project_id)))
+    indexed = [(row, MatchedAction.model_validate(row.data)) for row in rows]
+    full = [ref for _, action in indexed if action.origin == "source" for ref in action.references()]
+    return [row for row, action in indexed
+            if action.origin != "source_finding" or row.state != "new" or row.member_id or row.id in linked
+            or not any(overlaps(mention, action.evidence) for mention in full)]
+
+
 def claim_rows(db: Session, project_id: UUID) -> list[ProjectClaim]:
     rows = db.scalars(select(ProjectClaim).where(ProjectClaim.project_id == project_id).order_by(ProjectClaim.id))
     return [row for row in rows if not is_current_action(row.data["assertion"])]
@@ -157,6 +170,11 @@ def store_tasks(db: Session, project_id: UUID, result: TaskResult) -> None:
                  if row.data.get("origin") != "question"]
     used = set()
     for action in result.actions:
+        if action.origin == "source_finding" and any(
+            previous.origin == "source" and any(overlaps(action.evidence, ref) for ref in previous.references())
+            for _, previous in available
+        ):
+            continue
         matched = find_existing(action, [(row, stored) for row, stored in available if row.id not in used], task_fingerprint)
         if matched:
             row, previous = matched
@@ -252,7 +270,7 @@ def project_task_report(db: Session, project: Project, result: TaskResult, check
     now = datetime.now(UTC)
     names = {member.id: member.name for member in db.scalars(select(TeamMember).where(TeamMember.project_id == project.id))}
     actions = []
-    for row in task_rows(db, project.id):
+    for row in visible_task_rows(db, project.id):
         data = MatchedAction.model_validate(row.data)
         due_on = deadline(data)
         actions.append(ReviewedAction(
@@ -275,7 +293,7 @@ def project_claim_board(db: Session, project: Project) -> ClaimBoardView:
 
 
 def source_marks(db: Session, project_id: UUID, document_id: UUID, *, claims: bool) -> list[TaskMark]:
-    rows = claim_rows(db, project_id) if claims else task_rows(db, project_id)
+    rows = claim_rows(db, project_id) if claims else visible_task_rows(db, project_id)
     marks = []
     for row in rows:
         item = BoardClaim.model_validate(row.data) if claims else MatchedAction.model_validate(row.data)
@@ -293,7 +311,7 @@ def queue_scheduled_tasks(db: Session, now: datetime) -> None:
         latest = db.scalar(snapshot_jobs(project, "task_schedule").limit(1))
         if latest and latest.history_version >= today.toordinal():
             continue
-        ids = [str(row.id) for row in task_rows(db, project.id) if row.state in OPEN_STATES]
+        ids = [str(row.id) for row in visible_task_rows(db, project.id) if row.state in OPEN_STATES]
         if ids:
             db.add(AnalysisJob(project_id=project.id, step="task_schedule", history_version=today.toordinal(), snapshot=ids))
 
@@ -306,6 +324,6 @@ def scheduled_tasks(db: Session, project_id: UUID, ids: list[str], now: datetime
     project = db.get(Project, project_id)
     today = now.astimezone(ZoneInfo(project.timezone)).date() if project else now.date()
     targets = set(ids)
-    overdue = [row.id for row in task_rows(db, project_id) if str(row.id) in targets
+    overdue = [row.id for row in visible_task_rows(db, project_id) if str(row.id) in targets
                and is_overdue(deadline(MatchedAction.model_validate(row.data)), row.state, today)]
     return ScheduledTasksResult(overdue_ids=overdue)

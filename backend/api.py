@@ -277,7 +277,7 @@ def tasks_view(db: Session, project: Project, registry: Document | None) -> Task
     now = datetime.now(UTC)
     result = project_task_report(db, project, data or TaskResult(actions=[]),
                                  published.finished_at or published.created_at if published else now)
-    if data and data.actions and not any(action.origin == "source" for action in result.actions):
+    if data and data.actions and not any(action.origin != "question" for action in result.actions):
         result.actions.extend(evaluate_tasks(data, now, project.timezone, project.stale_after_days).actions)
     return TasksView(
         status=current.status if current else "idle", run_id=current.id if current else None,

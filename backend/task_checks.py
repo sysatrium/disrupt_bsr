@@ -40,7 +40,7 @@ class MatchedAction(BaseModel):
     evidence: DecisionEvidence
     card: TaskCard | None
     mentions: list[DecisionEvidence] = Field(default_factory=list)
-    origin: Literal["source", "question"] = "source"
+    origin: Literal["source", "source_finding", "question"] = "source"
 
     def references(self) -> list[DecisionEvidence]:
         return [self.evidence, *self.mentions]
@@ -124,7 +124,7 @@ def add_source_tasks(result: TaskResult, sources: tuple[HistorySource, ...]) -> 
                 existing.mentions = distinct_evidence([*existing.mentions, evidence])
             else:
                 result.actions.append(MatchedAction(action=title, assignee=None, due_quote=None, date=source.day,
-                                                    evidence=evidence, card=None))
+                                                    evidence=evidence, card=None, origin="source_finding"))
             result.partial = True
     return result
 

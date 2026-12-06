@@ -7,9 +7,9 @@ from sqlalchemy import select
 
 from backend.api import app
 from backend.claim_checks import BoardClaimsDraft, ground_board_claims
-from backend.db import AnalysisJob, SessionFactory
+from backend.db import AnalysisJob, ProjectTask, SessionFactory
 from backend.decisions import HistorySource, add_source_decisions, prepare_history
-from backend.project_boards import queue_scheduled_tasks, scheduled_tasks
+from backend.project_boards import queue_scheduled_tasks, scheduled_tasks, store_tasks, visible_task_rows
 from backend.questions import QuestionsDraft, ground_questions
 from backend.schemas import DecisionHistory, Finding
 from backend.task_checks import TaskDraft, TaskInputs, TaskResult, add_source_tasks, ground_actions
@@ -185,6 +185,29 @@ def test_verified_source_actions_and_decisions_fill_gaps_without_using_a_questio
     assert len(add_source_tasks(actions, (source,)).actions) == 1
     history = add_source_decisions(DecisionHistory(topics=[]), (source,))
     assert len(history.topics) == 1 and history.topics[0].current.evidence.line_from == 2
+
+
+def test_source_finding_does_not_duplicate_a_previously_published_action():
+    with TestClient(app) as owner:
+        project, project_id = project_for(owner)
+        first = upload(owner, project, 'meeting.txt', 'transcript', 'Вера, собери сводку отклонений до 2 декабря 2026 года.', date(2026, 12, 1))
+        full = action_result([first])
+        existing = full.actions[0].action_id()
+        finding = Finding(kind='action', text='Сводка расхождений', line_from=1, line_to=1, quote=first.content)
+        source = HistorySource(first.document_id, first.name, first.kind, first.day, first.content, (finding,))
+        fallback = add_source_tasks(TaskResult(actions=[]), (source,))
+        duplicate = fallback.actions[0]
+        with SessionFactory.begin() as db:
+            store_tasks(db, project_id, full)
+            db.flush()
+            store_tasks(db, project_id, fallback)
+            assert db.get(ProjectTask, duplicate.action_id()) is None
+            old_duplicate = ProjectTask(id=duplicate.action_id(), project_id=project_id, data=duplicate.model_dump(mode='json'))
+            db.add(old_duplicate)
+            db.flush()
+            assert [row.id for row in visible_task_rows(db, project_id)] == [existing]
+            old_duplicate.state = 'in_progress'
+            assert {row.id for row in visible_task_rows(db, project_id)} == {existing, old_duplicate.id}
 
 
 def verdict_result(sources, verdict, *, mentions=(), witnesses=()):
