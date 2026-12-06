@@ -9,6 +9,8 @@ import { Minutes, Repeats } from './meeting-review';
 import { Claims, Tasks } from './project-checks';
 import { MyTasks, Team } from './team';
 import { Questions } from './questions';
+import { DemoCaseGuide, JudgingLanding } from './judging';
+import './judging.css';
 
 const STATUS_TEXT: Record<Status, string> = {
   queued: 'В очереди', running: 'Анализируется', complete: 'Готово', failed: 'Ошибка',
@@ -69,6 +71,7 @@ function route() {
   const [, resource, project, section, item] = window.location.pathname.split('/');
   const activeSection = WORKSPACE_TABS.find((tab) => tab.section === section)?.section ?? 'sources';
   return {
+    landing: !resource,
     project: resource === 'projects' ? project : undefined, section: activeSection,
     source: activeSection === 'sources' ? item : undefined, review: activeSection === 'minutes' ? item : undefined,
     board: resource === 'my-tasks' || resource === 'invite', invitation: resource === 'invite' ? window.location.hash.slice(1) : null,
@@ -76,7 +79,7 @@ function route() {
 }
 
 function routeTo(project?: string, section: WorkspaceSection = 'sources', item?: string, fragment = '') {
-  if (!project) return '/';
+  if (!project) return '/projects';
   if (section === 'sources' && !item) return `/projects/${project}`;
   return `/projects/${project}/${section}${item ? `/${item}${fragment}` : ''}`;
 }
@@ -150,12 +153,13 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    if (page.landing) return;
     const controller = new AbortController();
     getProjects(controller.signal).then(setProjects).catch((error) => {
       if (!controller.signal.aborted) setProblem(formatError(error));
     });
     return () => controller.abort();
-  }, [retry]);
+  }, [page.landing, retry]);
 
   function navigate(projectId?: string, section?: WorkspaceSection, item?: string, fragment = '') {
     const target = routeTo(projectId, section, item, fragment);
@@ -177,21 +181,24 @@ export function App() {
     setCreatingDemo(true);
     setDemoProblem('');
     try {
+      const initialProjects = projects ?? await getProjects();
       const created = await startDemo(demoKey.current);
-      setProjects((current) => [created, ...(current ?? []).filter((item) => item.id !== created.id)]);
+      setProjects((current) => [created, ...(current ?? initialProjects).filter((item) => item.id !== created.id)]);
       demoKey.current = null;
       navigate(created.id);
     } catch (failure) { setDemoProblem(formatError(failure)); }
     finally { setCreatingDemo(false); }
   }
 
+  if (page.landing) return <JudgingLanding creating={creatingDemo} problem={demoProblem} onStart={createDemo} />;
+
   return <div className="app-shell">
     <a href="#main" className="skip-link">К содержанию</a>
     <aside className="sidebar">
-      <button className="brand" onClick={() => navigate()} aria-label="Meeting Intelligence, все проекты">
+      <a className="brand" href="/" aria-label="Meeting Intelligence, главная">
         <span className="brand-mark"><AudioLines size={22} strokeWidth={2.2} /></span>
         <span>Meeting<br />Intelligence</span>
-      </button>
+      </a>
       <nav className="project-nav" aria-label="Проекты">
         <div className="nav-header"><span>Проекты</span><button className="icon-button sidebar-add" aria-label="Новый проект" onClick={() => setCreating(true)} disabled={!projects}><Plus size={19} /></button></div>
         <button className={`nav-item ${!page.project && !page.board ? 'current' : ''}`} onClick={() => navigate()} aria-current={!page.project && !page.board ? 'page' : undefined}><Layers3 size={17} />Все проекты</button>
@@ -398,11 +405,15 @@ function Workspace({ project, sourceId, section, reviewId, openSource, openSecti
         onClick={() => openSection(tab)} aria-current={section === tab ? 'page' : undefined}><Icon size={17} />{label}</button>)}
     </nav>
     {project.demo_package && sources && <section className="demo-materials" aria-label="Учебные материалы">
-      <div><strong>Материалы демо</strong><small>{sources.filter((item) => item.status === 'complete').length} из {sources.length} источников обработано</small></div>
+      <div>
+        <strong>{transcriptAdded ? 'Материалы демо' : 'Проверьте новую встречу'}</strong>
+        <small>{transcriptAdded ? `${sources.filter((item) => item.status === 'complete').length} из ${sources.length} источников обработано` : 'Добавьте учебную расшифровку и проверьте, что агент найдёт в пяти разделах.'}</small>
+      </div>
       <div className="demo-actions">
-        <button className="button secondary" disabled={demoUploading || transcriptAdded} onClick={() => addMaterial('transcript')}>{transcriptAdded ? <Check size={16} /> : <Plus size={16} />}{transcriptAdded ? 'Расшифровка добавлена' : 'Добавить новую расшифровку'}</button>
+        <button className={transcriptAdded ? 'button secondary' : 'button primary'} disabled={demoUploading || transcriptAdded} onClick={() => addMaterial('transcript')}>{transcriptAdded ? <Check size={16} /> : <Plus size={16} />}{transcriptAdded ? 'Расшифровка добавлена' : 'Добавить новую расшифровку'}</button>
         <button className="button secondary" disabled={demoUploading || draftAdded} onClick={() => addMaterial('minutes_draft')}>{draftAdded ? <Check size={16} /> : <Plus size={16} />}{draftAdded ? 'Черновик добавлен' : 'Добавить контрольный черновик'}</button>
       </div>
+      <DemoCaseGuide section={section} onOpen={openSection} />
     </section>}
     {materialProblem && <Alert>{materialProblem}</Alert>}
     {showingSources && resetNotice && <p className="decision-notice" role="status">Демопроект сброшен. Начальные материалы поставлены в очередь.</p>}
