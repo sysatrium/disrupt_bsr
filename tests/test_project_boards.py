@@ -1,4 +1,7 @@
+import asyncio
 from datetime import UTC, date, datetime, timedelta
+import json
+from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 from fastapi.testclient import TestClient
@@ -6,13 +9,13 @@ import pytest
 from sqlalchemy import select
 
 from backend.api import app
-from backend.claim_checks import BoardClaimsDraft, ground_board_claims
+from backend.claim_checks import BoardClaimsDraft, analyze_claim_board, ground_board_claims
 from backend.db import AnalysisJob, ProjectQuestion, ProjectTask, SessionFactory
 from backend.decisions import HistorySource, add_source_decisions, prepare_history
 from backend.project_boards import queue_scheduled_tasks, scheduled_tasks, store_tasks, visible_task_rows
 from backend.questions import QuestionsDraft, ground_questions
 from backend.schemas import DecisionEvent, DecisionEvidence, DecisionHistory, DecisionTopic, Finding
-from backend.task_checks import TaskDraft, TaskInputs, TaskResult, add_source_tasks, ground_actions
+from backend.task_checks import MatchedAction, TaskDraft, TaskInputs, TaskResult, add_source_tasks, ground_actions
 from backend.worker import ClaimedJob, publish
 
 
@@ -308,3 +311,76 @@ def test_a_direct_assignment_is_not_shown_as_a_fact():
         'fact': 'Сводку отклонений подготовит Вера', 'verdict': 'insufficient_evidence', 'explanation': 'Упоминается в расшифровке.',
     }]})
     assert ground_board_claims(output, prepare_history((source,))).claims == []
+
+
+def test_reported_appointment_is_not_published_by_any_task_path():
+    lines = [
+        '[00:01] Вера: Подготовь отчёт к пятнице.',
+        '[00:02] Марина: ДК-21 назначил ответственного за склад.',
+        '[00:03] Ирина: Кто согласует отчёт?',
+    ]
+    with TestClient(app) as owner:
+        project, project_id = project_for(owner)
+        document = upload(owner, project, 'mixed.txt', 'transcript', '\n'.join(lines), date(2026, 12, 1))
+        findings = tuple(Finding(kind='action', text=line, line_from=index, line_to=index, quote=line)
+                         for index, line in enumerate(lines, start=1))
+        source = HistorySource(document.document_id, document.name, document.kind, document.day, document.content, findings)
+        draft = TaskDraft.model_validate({'actions': [
+            {'source': 1, 'line_from': index, 'line_to': index, 'action': line}
+            for index, line in enumerate(lines, start=1)
+        ]})
+        inputs = prepare_history((source,))
+        assert [item.evidence.line_from for item in ground_actions(draft, TaskInputs(inputs, None, {})).actions] == [1]
+        assert [item.evidence.line_from for item in add_source_tasks(TaskResult(actions=[]), (source,)).actions] == [1]
+        false_evidence = DecisionEvidence(document_id=source.document_id, document_name=source.name,
+                                          line_from=2, line_to=2, quote=lines[1])
+        old = MatchedAction(action='ДК-21 назначил ответственного за склад', assignee=None, due_quote=None,
+                            date=source.day, evidence=false_evidence, card=None, origin='source_finding')
+        run = owner.get(f'{project}/tasks').json()['run_id']
+        with SessionFactory.begin() as db:
+            db.add(ProjectTask(id=old.action_id(), project_id=project_id, data=old.model_dump(mode='json')))
+            result = db.get(AnalysisJob, UUID(run))
+            result.status = 'complete'
+            result.result = TaskResult(actions=[old]).model_dump(mode='json')
+        assert owner.get(f'{project}/tasks').json()['result']['actions'] == []
+        assert owner.patch(f'{project}/tasks/{old.action_id()}', json={'state': 'done'}).status_code == 404
+        assert owner.get(f'{project}/documents/{source.document_id}').json()['task_marks'] == []
+
+
+@pytest.mark.parametrize('recover', [True, False])
+def test_claim_board_rechecks_missing_transcript_lines(recover):
+    assertions = ['Решением ДК-21 на пилот одобрили 480 тысяч рублей.',
+                  'Комитет назначил ответственного за склад.']
+    first = HistorySource(uuid4(), 'meeting.txt', 'transcript', date(2026, 11, 24), '\n'.join(assertions))
+    approval = HistorySource(uuid4(), 'approval.txt', 'document', date(2026, 11, 22),
+                             'ДК-21 одобрил 480 тысяч рублей на пилот.')
+    witness = {'source': 2, 'line_from': 1, 'line_to': 1}
+    known = {'source': 1, 'line_from': 1, 'line_to': 2, 'assertion': assertions[1],
+             'fact': assertions[1], 'verdict': 'insufficient_evidence',
+             'explanation': 'Нужен документ о назначении ответственного.', 'related': [witness]}
+    restored = {'source': 1, 'line_from': 1, 'line_to': 1, 'assertion': assertions[0],
+                'fact': assertions[0], 'verdict': 'supported',
+                'explanation': 'Решение ДК-21 подтверждает сумму на пилот.', 'related': [witness]}
+
+    class Agent:
+        calls = 0
+
+        async def run(self, payload, *, deps):
+            self.calls += 1
+            data = json.loads(payload)
+            if self.calls == 1:
+                assert isinstance(data, list)
+                return SimpleNamespace(output=BoardClaimsDraft.model_validate({'claims': [known]}))
+            assert data['focused_lines'] == [{'source': 1, 'line': 1}]
+            return SimpleNamespace(output=BoardClaimsDraft.model_validate({'claims': [restored] if recover else []}))
+
+    agent = Agent()
+    board = asyncio.run(analyze_claim_board(agent, (first, approval)))
+    assert agent.calls == 2
+    assert board.claims[0].related == []
+    if recover:
+        assert not board.partial and board.unchecked == []
+        assert board.claims[1].related[0].document_id == approval.document_id
+    else:
+        assert board.partial
+        assert [item.line_from for item in board.unchecked] == [1]

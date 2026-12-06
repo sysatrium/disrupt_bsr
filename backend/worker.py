@@ -56,7 +56,7 @@ def claim() -> ClaimedJob | None:
             .outerjoin(MinutesReview, and_(MinutesReview.id == AnalysisJob.review_id,
                                           MinutesReview.project_id == AnalysisJob.project_id)).where(
             AnalysisJob.attempts < config.MAX_ATTEMPTS,
-            or_(AnalysisJob.step.not_in(["tasks", "history", "questions"]), ~unfinished_sources),
+            or_(AnalysisJob.step.not_in(["tasks", "history", "questions", "claim_board"]), ~unfinished_sources),
             or_(AnalysisJob.step != "minutes_check", MinutesReview.draft.is_not(None)),
             or_(
                 and_(AnalysisJob.status == "queued", AnalysisJob.available_at <= now),
