@@ -227,3 +227,10 @@ API и worker обновлены до `30fbcd1` для защиты карточ
 | Web | `sha256:2e0b7410b7df9c7ba73f6b04ac426cdc9284881d636c62a399d0f2f916ea73dc` |
 
 [Публичная главная](https://meetings.lumaraapp.ru:8443/) · [Критерии S9](../docs/DEVELOPMENT_PLAN.md#s9-рассылка-согласованного-протокола)
+
+6 декабря 2026 года поверх S9 опубликована сборка `8f4f493` с выбором нескольких расшифровок. Миграция осталась `0011_minutes_delivery`, резервная копия сохранена в `backups/before-s9-picker.DAPYfuMK`. Обновлены API, worker и web Meeting Intelligence. Идентификаторы контейнеров базы и соседних сервисов совпали до и после обновления.
+
+| Сервис | Digest сборки с выбором расшифровок |
+| --- | --- |
+| API и worker | `sha256:800ce92354e6c20f6c855ffac3588966a409e6810e526d530de57867d6cb5cd2` |
+| Web | `sha256:d8c36a73da73fe0ee8bce6e6340cc0a5c8ba0c52f62114e03b3a9b7115f3dd45` |
