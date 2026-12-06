@@ -263,6 +263,7 @@ export function Claims({ projectId, sources, onSource }: { projectId: string; so
   const { view, busy, problem, run, reload } = useCheck(`${projectId}-${sources.length}`, read, () => startClaimBoard(projectId));
   const result = view?.result;
   const claims = result?.claims ?? [];
+  const unchecked = result?.unchecked ?? [];
   const target = window.location.hash.slice(1);
   const visible = claims.filter((claim) => {
     const matchesVerdict = verdict === 'all' || claim.verdict === verdict;
@@ -278,9 +279,15 @@ export function Claims({ projectId, sources, onSource }: { projectId: string; so
   return <section className="meeting-review" aria-labelledby="claims-heading">
     <div className="review-heading"><div className="section-intro"><span className="tile-icon"><ShieldCheck size={22} /></span><div>
       <h2 id="claims-heading">Утверждения</h2><p>Проверенные факты и история вердиктов по проекту.</p>
-    </div></div>{canCheck && (view?.status === 'idle' || view?.status === 'failed') &&
-      <button className="button primary" onClick={run} disabled={busy}>{view.status === 'failed' ? 'Повторить проверку' : 'Проверить источники'}</button>}</div>
+    </div></div>{canCheck && view && (view.status === 'idle' || view.status === 'failed' || view.outdated || unchecked.length > 0) &&
+      <button className="button primary" onClick={run} disabled={busy}>{view.status === 'idle' ? 'Проверить источники' : 'Повторить проверку'}</button>}</div>
     <CheckStatus busy={busy} failed={view?.status === 'failed'} outdated={Boolean(view?.outdated)} partial={Boolean(result?.partial)} problem={problem} reload={reload} />
+    {unchecked.length > 0 && <details className="claim-history panel">
+      <summary>Строки, которые нужно допроверить ({unchecked.length})</summary>
+      <ul>{unchecked.map((ref) => <li key={`${ref.document_id}:${ref.line_from}`}>
+        <EvidenceLink projectId={projectId} evidence={ref} onSource={onSource} />
+      </li>)}</ul>
+    </details>}
     {!canCheck && <div className="panel decision-empty">Добавьте источник, чтобы проверить утверждения.</div>}
     {claims.length > 0 && <div className="board-filters" aria-label="Фильтры утверждений">
       <label>Вердикт<select value={verdict} onChange={(event) => setVerdict(event.target.value)}>
@@ -292,7 +299,7 @@ export function Claims({ projectId, sources, onSource }: { projectId: string; so
       </select></label>
       <label>Дата высказывания<input type="date" value={date} onChange={(event) => setDate(event.target.value)} /></label>
     </div>}
-    {view?.status === 'complete' && !claims.length && <div className="panel decision-empty">В источниках проекта не найдено проверяемых утверждений.</div>}
+    {view?.status === 'complete' && !claims.length && !unchecked.length && <div className="panel decision-empty">В источниках проекта не найдено проверяемых утверждений.</div>}
     {claims.length > 0 && visible.length === 0 && <div className="panel decision-empty">По выбранным фильтрам утверждений нет.</div>}
     {visible.map((claim) => <ClaimCard key={claim.id} claim={claim} projectId={projectId} onSource={onSource} />)}
   </section>;

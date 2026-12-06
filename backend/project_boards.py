@@ -8,13 +8,13 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from .claim_checks import BoardClaim, BoardClaimsResult, Verdict, claim_fact_key, is_current_action
+from .claim_checks import CLAIM_BOARD_VERSION, BoardClaim, BoardClaimsResult, Verdict, claim_fact_key, is_current_action
 from .db import AnalysisJob, Document, Project, ProjectClaim, ProjectQuestion, ProjectTask, TeamMember
 from .decisions import overlaps
 from .history import HISTORY_KINDS, MONTHS, first_source_upload, snapshot_ids, snapshot_jobs, snapshot_results, source_upload_times
 from .questions import Question, QuestionsResult, question_rows
 from .schemas import DecisionEvidence, Status, TaskMark
-from .task_checks import TASK_RESULT_VERSION, MatchedAction, ReviewedAction, TaskReport, TaskResult, action_key, distinct_evidence
+from .task_checks import TASK_RESULT_VERSION, MatchedAction, ReviewedAction, TaskReport, TaskResult, action_key, distinct_evidence, is_actionable
 from .task_registry import task_issues
 
 
@@ -84,6 +84,7 @@ class BoardClaimView(BoardClaim):
 class ClaimBoardReport(BaseModel):
     claims: list[BoardClaimView]
     partial: bool
+    unchecked: list[DecisionEvidence] = Field(default_factory=list)
 
 
 class ClaimBoardView(BaseModel):
@@ -108,7 +109,10 @@ def queue_board_snapshot(db: Session, project: Project, step: str, ids: list[str
         return
     latest = db.scalar(snapshot_jobs(project, step).limit(1).with_for_update())
     if latest and latest.snapshot == ids and latest.status != "failed":
-        if step != "tasks" or latest.status != "complete" or (latest.result or {}).get("schema_version", 1) >= TASK_RESULT_VERSION:
+        version = {"tasks": TASK_RESULT_VERSION, "claim_board": CLAIM_BOARD_VERSION}.get(step, 1)
+        data = latest.result or {}
+        retry_unchecked = step == "claim_board" and not automatic and bool(data.get("unchecked"))
+        if latest.status != "complete" or (data.get("schema_version", 1) >= version and not retry_unchecked):
             return
     if automatic and latest and latest.status == "queued" and latest.attempts == 0:
         latest.snapshot = ids
@@ -132,14 +136,15 @@ def task_rows(db: Session, project_id: UUID) -> list[ProjectTask]:
 
 def visible_task_rows(db: Session, project_id: UUID) -> list[ProjectTask]:
     rows = task_rows(db, project_id)
-    if not any(row.data.get("origin") == "source_finding" for row in rows):
+    indexed = [(row, MatchedAction.model_validate(row.data)) for row in rows]
+    if not any(action.origin == "source_finding" or not is_actionable(action) for _, action in indexed):
         return rows
     linked = set(db.scalars(select(ProjectQuestion.task_id).where(ProjectQuestion.project_id == project_id)))
-    indexed = [(row, MatchedAction.model_validate(row.data)) for row in rows]
-    full = [ref for _, action in indexed if action.origin == "source" for ref in action.references()]
+    full = [ref for _, action in indexed if action.origin == "source" and is_actionable(action) for ref in action.references()]
     return [row for row, action in indexed
-            if action.origin != "source_finding" or row.state != "new" or row.member_id or row.id in linked
-            or not any(overlaps(mention, action.evidence) for mention in full)]
+            if row.state != "new" or row.member_id or row.id in linked or (
+                is_actionable(action) and (action.origin != "source_finding"
+                or not any(overlaps(mention, action.evidence) for mention in full)))]
 
 
 def claim_rows(db: Session, project_id: UUID) -> list[ProjectClaim]:
@@ -172,6 +177,8 @@ def store_tasks(db: Session, project_id: UUID, result: TaskResult) -> None:
                  if row.data.get("origin") != "question"]
     used = set()
     for action in result.actions:
+        if not is_actionable(action):
+            continue
         if action.origin == "source_finding" and any(
             previous.origin == "source" and any(overlaps(action.evidence, ref) for ref in previous.references())
             for _, previous in available
@@ -291,8 +298,10 @@ def project_claim_board(db: Session, project: Project) -> ClaimBoardView:
     if not current:
         return ClaimBoardView(status="idle")
     claims = [BoardClaimView(**row.data, id=row.id, history=row.history) for row in claim_rows(db, project.id)]
-    report = ClaimBoardReport(claims=claims, partial=published.result["partial"]) if published else None
-    return ClaimBoardView(status=current.status, run_id=current.id, outdated=bool(published and published.id != current.id),
+    data = published.result if published else None
+    report = ClaimBoardReport(claims=claims, partial=data["partial"], unchecked=data.get("unchecked", [])) if data else None
+    outdated = published and (published.id != current.id or data.get("schema_version", 1) < CLAIM_BOARD_VERSION)
+    return ClaimBoardView(status=current.status, run_id=current.id, outdated=bool(outdated),
                           result=report)
 
 

@@ -200,7 +200,7 @@ export interface BoardClaim extends CheckedClaim {
   }[];
 }
 
-export type ClaimBoard = SnapshotCheck<{ claims: BoardClaim[]; partial: boolean }>;
+export type ClaimBoard = SnapshotCheck<{ claims: BoardClaim[]; partial: boolean; unchecked?: Evidence[] }>;
 
 export interface MinutesSummary {
   id: string;

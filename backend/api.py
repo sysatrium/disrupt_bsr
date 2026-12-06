@@ -23,14 +23,15 @@ from .minutes import MinutesCreate, MinutesSummary, MinutesView, MinutesVote
 from .project_boards import (
     TASK_SOURCES, AssignedTask, ClaimBoardView, InvitationAccept, InvitationView, ProjectRun, TaskUpdate, TeamMemberCreate,
     TeamMemberView, deadline, is_overdue, project_claim_board, project_task_report, queue_board_snapshot,
-    queue_upload_boards, registry_for, source_marks, store_tasks, task_rows, task_snapshot,
+    queue_upload_boards, registry_for, source_marks, store_tasks, task_rows, task_snapshot, visible_task_rows,
 )
 from .questions import Answer, Question, QuestionConfirm, QuestionTaskCreate, QuestionsView, question_rows, questions_view
 from .repeats import RepeatView
 from .reviews import apply_change, draft_input, find_review, review_jobs, review_summary, review_view
-from .schemas import DecisionHistoryView, DemoReset, DocumentDetail, DocumentView, ProjectCreate, ProjectView, SourceKind, TaskMark
+from .schemas import AnalysisResult, DecisionHistoryView, DemoReset, DocumentDetail, DocumentView, ProjectCreate, ProjectView, SourceKind, TaskMark
 from .task_checks import TASK_RESULT_VERSION, MatchedAction, TaskResult, TasksView, evaluate_tasks, mark_task_mentions
 from .task_registry import read_registry
+from .utterances import is_reported_outcome
 
 CLAIM_SOURCES = HISTORY_KINDS - {"transcript"}
 
@@ -328,7 +329,7 @@ def update_task(project_id: UUID, task_id: UUID, body: TaskUpdate, db: Database,
     project = owned_project(db, guest, project_id)
     db.execute(select(func.pg_advisory_xact_lock(3701692)))
     hydrate_legacy_tasks(db, project)
-    task = db.scalar(select(ProjectTask).where(ProjectTask.id == task_id, ProjectTask.project_id == project.id))
+    task = next((row for row in visible_task_rows(db, project.id) if row.id == task_id), None)
     if not task:
         raise HTTPException(404, "Поручение не найдено.")
     if body.state is not None:
@@ -391,7 +392,7 @@ def set_question_task(project_id: UUID, question_id: UUID, body: QuestionTaskCre
         raise HTTPException(409, "Ответ на этот вопрос уже подтверждён.")
     if body.task_id:
         hydrate_legacy_tasks(db, project)
-        task = db.scalar(select(ProjectTask).where(ProjectTask.id == body.task_id, ProjectTask.project_id == project.id))
+        task = next((task for task in visible_task_rows(db, project.id) if task.id == body.task_id), None)
         if task is None:
             raise HTTPException(404, "Поручение не найдено.")
     else:
@@ -762,9 +763,14 @@ def get_document(project_id: UUID, document_id: UUID, db: Database, guest: Guest
     question_marks = [TaskMark(action_id=question.id, title=question.data["question"], line_from=ref.line_from, line_to=ref.line_to)
                       for question in question_rows(db, project.id) for ref in Question.model_validate(question.data).mentions
                       if ref.document_id == document.id]
+    analysis = AnalysisResult.model_validate(job.result) if job.result else None
+    if analysis:
+        analysis.findings = [item.model_copy(update={"kind": "fact"})
+                             if item.kind == "action" and is_reported_outcome(item.quote) else item
+                             for item in analysis.findings]
     return DocumentDetail(
         **document_view(document, job).model_dump(), content=document.content, run_id=job.id,
-        model=job.model, failure=job.failure, result=job.result, finished_at=job.finished_at,
+        model=job.model, failure=job.failure, result=analysis, finished_at=job.finished_at,
         task_marks=marks, claim_marks=source_marks(db, project.id, document.id, claims=True), question_marks=question_marks,
         boards_pending=any(item and item.status in {"queued", "running"} and str(document.id) in (item.snapshot or [])
                            for item in (current_task, current_claim, current_history, current_questions)),

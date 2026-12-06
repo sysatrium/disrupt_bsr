@@ -1,18 +1,21 @@
+import asyncio
 from datetime import date
+import json
 import re
 from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, Field, StrictInt
-from pydantic_ai import Agent, ModelRetry, PromptedOutput, RunContext
+from pydantic_ai import Agent, ModelRetry, PromptedOutput, RunContext, UnexpectedModelBehavior
 from pydantic_ai.models.openai import OpenAIChatModelSettings
 
 from .analysis import configured_model
-from .decisions import HistoryInput, HistorySource, evidence_at, prepare_history, serialize_history_inputs
+from .decisions import HistoryInput, HistorySource, evidence_at, overlaps, prepare_history, serialize_history_inputs
 from .history import MONTHS
 from .repeats import SourceRange
 from .schemas import DecisionEvidence, Status
 from .task_checks import action_key, distinct_evidence
+from .utterances import is_prior_fact_candidate, utterance_text
 
 
 Verdict = Literal["supported", "contradicted", "insufficient_evidence"]
@@ -80,7 +83,7 @@ def ground_claims(output: ClaimsDraft, inputs: HistoryInput) -> ClaimsResult:
             continue
         seen.add(identity)
         related = []
-        for ref in item.related:
+        for ref in item.related if item.verdict != "insufficient_evidence" else ():
             if ref.source < 2:
                 raise ValueError("Документ для проверки должен отличаться от самой расшифровки.")
             _, reference = evidence_at(inputs, ref.source, ref.line_from, ref.line_to)
@@ -138,6 +141,8 @@ async def analyze_claims(agent: Agent[HistoryInput, ClaimsDraft], sources: tuple
 
 
 CLAIM_ORIGINS = {"transcript", "note", "minutes", "decision", "correspondence"}
+CLAIM_BOARD_VERSION = 2
+MAX_FOCUSED_LINES = 12
 
 
 class ClaimWitness(SourceRange):
@@ -172,6 +177,8 @@ class BoardClaim(CheckedClaim):
 class BoardClaimsResult(BaseModel):
     claims: list[BoardClaim]
     partial: bool = False
+    unchecked: list[DecisionEvidence] = Field(default_factory=list)
+    schema_version: int = CLAIM_BOARD_VERSION
 
 
 def claim_fact_key(claim: BoardClaim) -> tuple[str, str]:
@@ -185,7 +192,8 @@ def witness_matches_day(quote: str, day: date) -> bool:
 
 
 def is_current_action(assertion: str) -> bool:
-    return bool(LIVE_ACTION.match(assertion) or DIRECTIVE.match(assertion))
+    text = utterance_text(assertion)
+    return bool(LIVE_ACTION.match(text) or DIRECTIVE.match(text))
 
 
 def ground_board_claims(output: BoardClaimsDraft, inputs: HistoryInput, *, strict: bool = True) -> BoardClaimsResult:
@@ -212,7 +220,7 @@ def ground_board_claims(output: BoardClaimsDraft, inputs: HistoryInput, *, stric
         references = distinct_evidence([quote, *(evidence for _, evidence in group)])
         dates = {other.document_id: other.day for other, _ in [(source, quote), *group]}
         related = []
-        for ref in item.related:
+        for ref in item.related if item.verdict != "insufficient_evidence" else ():
             try:
                 witness, evidence = evidence_at(inputs, ref.source, ref.line_from, ref.line_to)
                 if evidence.document_id == quote.document_id or any(
@@ -263,7 +271,11 @@ def build_claim_board_agent() -> Agent[HistoryInput, BoardClaimsDraft]:
             "Утверждения допустимы в расшифровках, протоколах, заметках, решениях и переписке. Общий документ служит свидетельством. "
             "Извлекай заявления о прошлом решении, бюджете, согласованных условиях или уже существовавшем положении. "
             "Пропускай вопросы, намерения, поручения и фразы, которые прямо сейчас устанавливают решение, назначение или поведение. "
-            "Для утверждения выбери самое раннее высказывание о факте и скопируй точную подстроку в assertion. "
+            "Сначала проверь все реплики расшифровок о ранее существовавших фактах, включая соседние реплики "
+            "об одном решении, если в них различаются назначение средств, сумма, объём или объект. "
+            "Если расшифровка ссылается на более раннее решение, цитируй реплику как утверждение, "
+            "а само решение используй как свидетельство. Не добавляй утверждение о факте, опирающееся лишь на цитату из того же решения. "
+            "Для других повторов выбери самое раннее высказывание. Скопируй точную подстроку в assertion. "
             "fact — стабильное краткое описание проверяемого факта с существенными числами и объектом. "
             "period — общий период факта или идентификатор датированного решения, если он известен. "
             "Объединяй в mentions только повтор того же факта про тот же период. Не объединяй противоположные утверждения. "
@@ -273,7 +285,10 @@ def build_claim_board_agent() -> Agent[HistoryInput, BoardClaimsDraft]:
             "Для такого свидетельства заполни effective_on точной датой факта (YYYY-MM-DD), написанной с годом в цитате. "
             "Укажи её только когда в документе она явно относится к проверяемому факту. "
             "Повтор реплики сам по себе ничего не подтверждает. related содержит отдельные цитаты из документов, "
-            "доказывающих факт, опровергающих его или поясняющих нехватку данных. Используй 1–4 строки на цитату. Верни JSON."
+            "которые доказывают или прямо опровергают факт. При недостаточных данных оставь related пустым. "
+            "Используй 1–4 строки на цитату. При наличии focused_lines задание сужается до этих строк. "
+            "Верни каждое утверждение о ранее существовавшем факте из указанных строк, даже если его нечем проверить. "
+            "Основная цитата обязательно берётся из заданной строки. Остальные строки и документы нужны как контекст и доказательства. Верни JSON."
         ),
     )
 
@@ -287,7 +302,79 @@ def build_claim_board_agent() -> Agent[HistoryInput, BoardClaimsDraft]:
     return agent
 
 
+def candidate_lines(inputs: HistoryInput) -> list[tuple[int, DecisionEvidence]]:
+    candidates = []
+    for number, (source, visible) in enumerate(zip(inputs.sources, inputs.visible_lines, strict=True), start=1):
+        if source.kind != "transcript":
+            continue
+        extracted = {item.line_from for item in source.findings if item.kind == "fact"}
+        for line, text in visible.items():
+            if not is_current_action(text) and (line in extracted or is_prior_fact_candidate(text)):
+                candidates.append((number, evidence_at(inputs, number, line, line)[1]))
+    return candidates
+
+
+def covers_primary(claim: BoardClaim, candidate: DecisionEvidence) -> bool:
+    ref = claim.evidence
+    if not overlaps(ref, candidate):
+        return False
+    match = re.search(re.escape(claim.assertion), ref.quote, re.IGNORECASE)
+    if not match:
+        return False
+    start = ref.line_from + ref.quote.count("\n", 0, match.start())
+    end = start + match[0].count("\n")
+    return start <= candidate.line_from <= end
+
+
+def has_verdict_at(claim: BoardClaim, candidate: DecisionEvidence) -> bool:
+    return covers_primary(claim, candidate) or (
+        claim.verdict != "insufficient_evidence" and any(
+            ref.document_id == candidate.document_id and ref.line_from == candidate.line_from == ref.line_to
+            for ref in claim.mentions
+        )
+    )
+
+
+def reconcile_focused_claims(board: BoardClaimsResult, focused: BoardClaimsResult) -> None:
+    for claim in focused.claims:
+        existing = next((previous for previous in board.claims if claim_fact_key(previous) == claim_fact_key(claim)
+                         or (any(overlaps(ref, claim.evidence) for ref in previous.references()) and
+                             (previous.assertion.casefold() in claim.assertion.casefold()
+                              or claim.assertion.casefold() in previous.assertion.casefold()))), None)
+        if existing and existing.verdict != "insufficient_evidence" and claim.verdict == "insufficient_evidence":
+            preferred, alternative = existing, claim
+        else:
+            preferred, alternative = claim, existing
+        if existing:
+            refs = distinct_evidence([*preferred.references(), *alternative.references()])
+            # A document used as proof cannot also be a duplicate assertion in the same card.
+            preferred.mentions = [ref for ref in refs[1:] if not any(overlaps(ref, witness) for witness in preferred.related)]
+            preferred.mention_dates = {ref.document_id: (preferred.mention_dates | alternative.mention_dates)[ref.document_id]
+                                       for ref in [preferred.evidence, *preferred.mentions]}
+            board.claims[board.claims.index(existing)] = preferred
+        else:
+            board.claims.append(claim)
+
+
 async def analyze_claim_board(agent: Agent[HistoryInput, BoardClaimsDraft], sources: tuple[HistorySource, ...]) -> BoardClaimsResult:
     inputs = prepare_history(sources)
-    result = await agent.run(serialize_history_inputs(inputs), deps=inputs)
-    return ground_board_claims(result.output, inputs, strict=False)
+    payload = serialize_history_inputs(inputs)
+    result = await agent.run(payload, deps=inputs)
+    board = ground_board_claims(result.output, inputs, strict=False)
+    candidates = candidate_lines(inputs)
+    pending = [(number, ref) for number, ref in candidates if not any(has_verdict_at(claim, ref) for claim in board.claims)]
+    if pending:
+        focus = pending[-MAX_FOCUSED_LINES:]
+        targets = [{"source": number, "line": ref.line_from} for number, ref in focus]
+        focused_payload = '{"focused_lines":' + json.dumps(targets) + ',"sources":' + payload + '}'
+        try:
+            focused = await asyncio.wait_for(agent.run(focused_payload, deps=inputs), timeout=30)
+        except (UnexpectedModelBehavior, TimeoutError):
+            board.partial = True
+        else:
+            recovered = ground_board_claims(focused.output, inputs, strict=False)
+            recovered.claims = [claim for claim in recovered.claims if any(covers_primary(claim, ref) for _, ref in focus)]
+            reconcile_focused_claims(board, recovered)
+    board.unchecked = [ref for _, ref in pending if not any(has_verdict_at(claim, ref) for claim in board.claims)]
+    board.partial = board.partial or bool(board.unchecked)
+    return board

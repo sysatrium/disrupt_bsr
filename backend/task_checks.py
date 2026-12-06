@@ -15,9 +15,10 @@ from .decisions import HistoryInput, HistorySource, evidence_at, overlaps, prepa
 from .repeats import SourceRange
 from .schemas import DecisionEvidence, Status, TaskMark
 from .task_registry import TaskCard, TaskIssue, read_registry, task_issues
+from .utterances import has_explicit_assignment, has_only_discussion, is_reported_outcome
 
 
-TASK_RESULT_VERSION = 3
+TASK_RESULT_VERSION = 4
 
 
 class ActionDraft(SourceRange):
@@ -109,10 +110,18 @@ def distinct_evidence(references: list[DecisionEvidence]) -> list[DecisionEviden
     return list(unique.values())
 
 
+def is_actionable(task: MatchedAction) -> bool:
+    if task.origin == "question":
+        return True
+    if task.origin == "source_finding":
+        return has_explicit_assignment(task.evidence.quote)
+    return not (is_reported_outcome(task.evidence.quote) or has_only_discussion(task.evidence.quote))
+
+
 def add_source_tasks(result: TaskResult, sources: tuple[HistorySource, ...]) -> TaskResult:
     for source in sources:
         for finding in source.findings:
-            if finding.kind != "action" or "?" in finding.quote:
+            if finding.kind != "action" or not has_explicit_assignment(finding.quote):
                 continue
             evidence = source_finding(source, finding)
             if evidence is None or any(overlaps(evidence, ref) for item in result.actions for ref in item.references()):
@@ -136,6 +145,8 @@ def ground_actions(output: TaskDraft, inputs: TaskInputs) -> TaskResult:
     matched_ids = set()
     for item in output.actions:
         source, evidence = evidence_at(inputs.sources, item.source, item.line_from, item.line_to)
+        if is_reported_outcome(evidence.quote) or has_only_discussion(evidence.quote):
+            continue
         card = inputs.cards.get(item.task_id) if item.task_id else None
         if item.task_id and card is None:
             raise ValueError("Для связи можно выбрать только task_id из переданного реестра.")
@@ -185,7 +196,12 @@ def build_tasks_agent() -> Agent[TaskInputs, TaskDraft]:
             "при том же городе и исполнителе. Учитывай город, вид работ, время и объект. Карточка дневных рейсов другого города "
             "не подходит, даже когда исполнитель совпадает. Явное расхождение исполнителя требует оставить связь пустой. "
             "Если cards пустой, всё равно собери поручения. Если связь не доказана или карточки нет, task_id=null. "
-            "Не вычисляй просрочку и давность. Пропускай вопросы, а также предложения, у которых человек не взял поручение. Верни JSON."
+            "Цитата должна содержать действие, которое кому-то поручили, которое явно записали как задачу "
+            "или которое человек взял на себя. Исполнитель и срок могут отсутствовать. "
+            "«Вера, подготовь отчёт», «Договорились, что Вера разошлёт отчёт» — поручения. "
+            "«Комитет назначил ответственного», «ДК-21 одобрил бюджет», «Отчёт уже отправили» — сообщения о факте. "
+            "Не создавай карточку по пересказу решения, вопросу или обсуждению без обязательства. "
+            "Не вычисляй просрочку и давность. Верни JSON."
         ),
     )
 
@@ -224,7 +240,7 @@ def evaluate_tasks(result: TaskResult, now: datetime, timezone_name: str, stale_
     actions = [ReviewedAction(
         **action.model_dump(), id=action.action_id(),
         issues=task_issues(action.card, now, timezone, stale_after_days) if result.registry_id else [],
-    ) for action in result.actions]
+    ) for action in result.actions if is_actionable(action)]
     return TaskReport(actions=actions, registry_id=result.registry_id, registry_name=result.registry_name,
                       partial=result.partial, checked_at=now)
 
@@ -232,5 +248,6 @@ def evaluate_tasks(result: TaskResult, now: datetime, timezone_name: str, stale_
 def mark_task_mentions(result: TaskResult, document_id: UUID) -> list[TaskMark]:
     return [
         TaskMark(action_id=action.action_id(), title=action.action, line_from=ref.line_from, line_to=ref.line_to)
-        for action in result.actions for ref in action.references() if ref.document_id == document_id
+        for action in result.actions if is_actionable(action)
+        for ref in action.references() if ref.document_id == document_id
     ]
