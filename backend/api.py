@@ -5,6 +5,7 @@ from pathlib import PurePosixPath
 import secrets
 from typing import Annotated, Literal
 from uuid import UUID, uuid5
+from zoneinfo import ZoneInfo
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from sqlalchemy import func, select
@@ -15,17 +16,21 @@ from demo.load_package import DemoPackage, load_demo_package
 
 from . import config
 from .claim_checks import ClaimsView
-from .db import AnalysisJob, Document, GuestSession, MinutesReview, Project, SessionFactory
+from .db import AnalysisJob, Document, GuestSession, MinutesReview, Project, ProjectTask, SessionFactory, TeamMember
 from .documents import SourceError, extract_text, source_extension, upload_limit
 from .history import HISTORY_KINDS, REPEAT_KINDS, history_view, queue_history, snapshot_ids, snapshot_jobs, snapshot_results, source_date
 from .minutes import MinutesCreate, MinutesSummary, MinutesView, MinutesVote
+from .project_boards import (
+    TASK_SOURCES, AssignedTask, ClaimBoardView, InvitationAccept, InvitationView, ProjectRun, TaskUpdate, TeamMemberCreate,
+    TeamMemberView, deadline, is_overdue, project_claim_board, project_task_report, queue_board_snapshot,
+    queue_upload_boards, registry_for, source_marks, store_tasks, task_rows, task_snapshot,
+)
 from .repeats import RepeatView
 from .reviews import apply_change, draft_input, find_review, review_jobs, review_summary, review_view
 from .schemas import DecisionHistoryView, DocumentDetail, DocumentView, ProjectCreate, ProjectView, SourceKind
-from .task_checks import TASK_RESULT_VERSION, TaskResult, TasksView, evaluate_tasks, mark_task_mentions
+from .task_checks import TASK_RESULT_VERSION, MatchedAction, TaskResult, TasksView, evaluate_tasks, mark_task_mentions
 from .task_registry import read_registry
 
-TASK_SOURCES = {"note", "minutes", "transcript", "decision", "correspondence"}
 CLAIM_SOURCES = HISTORY_KINDS - {"transcript"}
 
 app = FastAPI(title="Meeting Intelligence")
@@ -173,6 +178,8 @@ def create_demo(db: Database, guest: Guest, request_key: Annotated[UUID, Header(
         )
     if includes_history:
         queue_history(db, project)
+    queue_upload_boards(db, project, "note")
+    check_analysis_quota(db, guest.id, 0)
     db.commit()
     return project_view(project)
 
@@ -214,19 +221,15 @@ def start_repeats(project_id: UUID, db: Database, guest: Guest):
     return read_repeats(project_id, db, guest)
 
 
-def latest_registry(db: Session, project: Project) -> Document | None:
-    return db.scalar(select(Document).where(
-        Document.project_id == project.id, Document.kind == "task_register",
-    ).order_by(Document.created_at.desc(), Document.id.desc()).limit(1))
-
-
 def tasks_view(db: Session, project: Project, registry: Document | None) -> TasksView:
     current, published = snapshot_results(db, project, "tasks")
     if current is None:
         return TasksView(status="idle", registry_name=registry.name if registry else None)
-    snapshot = snapshot_ids(db, project.id, TASK_SOURCES) + ([str(registry.id)] if registry else [])
+    snapshot = task_snapshot(db, project.id, registry)
     data = TaskResult.model_validate(published.result) if published else None
-    result = evaluate_tasks(data, datetime.now(UTC), project.timezone, project.stale_after_days) if data else None
+    result = project_task_report(db, project, data, published.finished_at or published.created_at) if data else None
+    if data and not result.actions and data.actions:
+        result = evaluate_tasks(data, datetime.now(UTC), project.timezone, project.stale_after_days)
     return TasksView(
         status=current.status, run_id=current.id, result=result, registry_name=registry.name if registry else None,
         outdated=bool(published and data and (published.snapshot != snapshot or data.schema_version < TASK_RESULT_VERSION)),
@@ -251,21 +254,156 @@ def queue_project_check(
 @app.get("/api/projects/{project_id}/tasks", response_model=TasksView)
 def read_tasks(project_id: UUID, db: Database, guest: Guest):
     project = owned_project(db, guest, project_id)
-    return tasks_view(db, project, latest_registry(db, project))
+    return tasks_view(db, project, registry_for(db, project.id))
 
 
 @app.post("/api/projects/{project_id}/tasks", response_model=TasksView, status_code=202)
 def start_tasks(project_id: UUID, db: Database, guest: Guest):
     project = owned_project(db, guest, project_id)
     db.execute(select(func.pg_advisory_xact_lock(3701692)))
-    registry = latest_registry(db, project)
-    snapshot = snapshot_ids(db, project.id, TASK_SOURCES)
+    registry = registry_for(db, project.id)
+    snapshot = task_snapshot(db, project.id, registry)
     if not snapshot:
         raise HTTPException(422, "Добавьте расшифровку, заметку, протокол, решение или переписку.")
-    if registry:
-        snapshot.append(str(registry.id))
     queue_project_check(db, project, "tasks", snapshot, schema_version=TASK_RESULT_VERSION)
     return tasks_view(db, project, registry)
+
+
+@app.patch("/api/projects/{project_id}/tasks/{task_id}", response_model=TasksView)
+def update_task(project_id: UUID, task_id: UUID, body: TaskUpdate, db: Database, guest: Guest):
+    project = owned_project(db, guest, project_id)
+    db.execute(select(func.pg_advisory_xact_lock(3701692)))
+    if not task_rows(db, project.id):
+        _, published = snapshot_results(db, project, "tasks")
+        if published:
+            store_tasks(db, project.id, TaskResult.model_validate(published.result))
+            db.flush()
+    task = db.scalar(select(ProjectTask).where(ProjectTask.id == task_id, ProjectTask.project_id == project.id))
+    if not task:
+        raise HTTPException(404, "Поручение не найдено.")
+    if body.state is not None:
+        task.state = body.state
+    if "member_id" in body.model_fields_set:
+        if body.member_id and not db.scalar(select(TeamMember.id).where(
+            TeamMember.project_id == project.id, TeamMember.id == body.member_id,
+        )):
+            raise HTTPException(404, "Участник команды не найден.")
+        task.member_id = body.member_id
+    db.commit()
+    return tasks_view(db, project, registry_for(db, project.id))
+
+
+def team_view(member: TeamMember) -> TeamMemberView:
+    return TeamMemberView(id=member.id, name=member.name, joined=member.guest_id is not None)
+
+
+def invite_member(member: TeamMember) -> InvitationView:
+    token = secrets.token_urlsafe(32)
+    member.invitation_hash = token_hash(token)
+    member.invitation_expires_at = datetime.now(UTC) + timedelta(days=7)
+    return InvitationView(**team_view(member).model_dump(), token=token)
+
+
+@app.get("/api/projects/{project_id}/team", response_model=list[TeamMemberView])
+def read_team(project_id: UUID, db: Database, guest: Guest):
+    owned_project(db, guest, project_id)
+    return [team_view(member) for member in db.scalars(select(TeamMember).where(
+        TeamMember.project_id == project_id,
+    ).order_by(TeamMember.name))]
+
+
+@app.post("/api/projects/{project_id}/team", response_model=InvitationView, status_code=201)
+def add_team_member(project_id: UUID, body: TeamMemberCreate, db: Database, guest: Guest):
+    project = owned_project(db, guest, project_id)
+    if not (name := body.name.strip()):
+        raise HTTPException(422, "Введите имя участника.")
+    db.execute(select(Project.id).where(Project.id == project.id).with_for_update())
+    count = db.scalar(select(func.count()).select_from(TeamMember).where(TeamMember.project_id == project.id))
+    if count >= 50:
+        raise HTTPException(422, "В проекте может быть до 50 участников.")
+    member = TeamMember(project_id=project_id, name=name)
+    db.add(member)
+    db.flush()
+    invitation = invite_member(member)
+    db.commit()
+    return invitation
+
+
+@app.post("/api/projects/{project_id}/team/{member_id}/invitation", response_model=InvitationView)
+def replace_invitation(project_id: UUID, member_id: UUID, db: Database, guest: Guest):
+    owned_project(db, guest, project_id)
+    member = db.scalar(select(TeamMember).where(
+        TeamMember.project_id == project_id, TeamMember.id == member_id,
+    ).with_for_update())
+    if not member:
+        raise HTTPException(404, "Участник команды не найден.")
+    if member.guest_id:
+        raise HTTPException(409, "Участник уже принял приглашение.")
+    invitation = invite_member(member)
+    db.commit()
+    return invitation
+
+
+@app.post("/api/team/accept", response_model=TeamMemberView)
+def accept_invitation(body: InvitationAccept, db: Database, guest: Guest):
+    db.execute(select(GuestSession.id).where(GuestSession.id == guest.id).with_for_update())
+    member = db.scalar(select(TeamMember).where(
+        TeamMember.invitation_hash == token_hash(body.token), TeamMember.invitation_expires_at > func.now(),
+    ).with_for_update())
+    if not member:
+        raise HTTPException(404, "Приглашение истекло или уже использовано.")
+    if db.scalar(select(TeamMember.id).where(TeamMember.project_id == member.project_id, TeamMember.guest_id == guest.id)):
+        raise HTTPException(409, "Этот сеанс уже подключён к команде проекта.")
+    member.guest_id = guest.id
+    member.invitation_hash = None
+    member.invitation_expires_at = None
+    db.commit()
+    return team_view(member)
+
+
+@app.get("/api/my-tasks", response_model=list[AssignedTask])
+def my_tasks(db: Database, guest: Guest):
+    rows = db.execute(select(ProjectTask, Project).join(Project, ProjectTask.project_id == Project.id).join(
+        TeamMember, (TeamMember.id == ProjectTask.member_id) & (TeamMember.project_id == Project.id),
+    ).where(TeamMember.guest_id == guest.id))
+    tasks = []
+    now = datetime.now(UTC)
+    for row, project in rows:
+        action = MatchedAction.model_validate(row.data)
+        due_on = deadline(action)
+        tasks.append(AssignedTask(id=row.id, project=project.title, action=action.action, state=row.state, due_on=due_on,
+                                  overdue=is_overdue(due_on, row.state, now.astimezone(ZoneInfo(project.timezone)).date())))
+    return sorted(tasks, key=lambda task: (not task.overdue, task.due_on or date.max, task.action))
+
+
+@app.get("/api/projects/{project_id}/claim-board", response_model=ClaimBoardView)
+def read_claim_board(project_id: UUID, db: Database, guest: Guest):
+    return project_claim_board(db, owned_project(db, guest, project_id))
+
+
+@app.get("/api/projects/{project_id}/runs", response_model=list[ProjectRun])
+def project_runs(project_id: UUID, db: Database, guest: Guest):
+    owned_project(db, guest, project_id)
+    jobs = db.scalars(select(AnalysisJob).outerjoin(Document, Document.id == AnalysisJob.document_id).where(
+        func.coalesce(AnalysisJob.project_id, Document.project_id) == project_id,
+    ).order_by(AnalysisJob.created_at.desc(), AnalysisJob.id.desc()).limit(35))
+    return [ProjectRun(
+        id=job.id, step=job.step, status=job.status, attempts=job.attempts, created_at=job.created_at,
+        finished_at=job.finished_at, overdue_count=len(job.result["overdue_ids"]) if job.step == "task_schedule" and job.result else None,
+    ) for job in jobs]
+
+
+@app.post("/api/projects/{project_id}/claim-board", response_model=ClaimBoardView, status_code=202)
+def start_claim_board(project_id: UUID, db: Database, guest: Guest):
+    project = owned_project(db, guest, project_id)
+    db.execute(select(func.pg_advisory_xact_lock(3701692)))
+    snapshot = snapshot_ids(db, project.id, HISTORY_KINDS)
+    if not snapshot:
+        raise HTTPException(422, "Добавьте источник для проверки утверждений.")
+    check_analysis_quota(db, guest.id, 1)
+    queue_board_snapshot(db, project, "claim_board", snapshot, automatic=False)
+    db.commit()
+    return project_claim_board(db, project)
 
 
 def claims_view(db: Session, project: Project, transcript_id: UUID) -> ClaimsView:
@@ -374,7 +512,7 @@ def check_analysis_quota(db: Session, owner: UUID, added: int) -> None:
     if not (global_limit or session_limit):
         return
     recent = select(func.count()).select_from(AnalysisJob).where(
-        AnalysisJob.created_at > datetime.now(UTC) - timedelta(hours=1),
+        AnalysisJob.created_at > datetime.now(UTC) - timedelta(hours=1), AnalysisJob.step != "task_schedule",
     )
     owner_recent = recent.outerjoin(Document, Document.id == AnalysisJob.document_id).join(
         Project, Project.id == func.coalesce(AnalysisJob.project_id, Document.project_id),
@@ -420,6 +558,8 @@ def store_upload(
     document, job = enqueue_document(db, project, upload_key, name, content, kind, meeting_date)
     if includes_history:
         queue_history(db, project)
+    queue_upload_boards(db, project, kind)
+    check_analysis_quota(db, project.owner_id, 0)
     db.commit()
     return document_view(document, job)
 
@@ -470,8 +610,14 @@ def get_document(project_id: UUID, document_id: UUID, db: Database, guest: Guest
         raise HTTPException(404, "Источник не найден в этом проекте.")
     document, job = row
     _, checked = snapshot_results(db, project, "tasks") if document.kind in TASK_SOURCES else (None, None)
+    marks = source_marks(db, project.id, document.id, claims=False) if checked else []
+    if checked and not marks and not task_rows(db, project.id):
+        marks = mark_task_mentions(TaskResult.model_validate(checked.result), document.id)
+    current_task, _ = snapshot_results(db, project, "tasks")
+    current_claim, _ = snapshot_results(db, project, "claim_board")
     return DocumentDetail(
         **document_view(document, job).model_dump(), content=document.content, run_id=job.id,
         model=job.model, failure=job.failure, result=job.result, finished_at=job.finished_at,
-        task_marks=mark_task_mentions(TaskResult.model_validate(checked.result), document.id) if checked else [],
+        task_marks=marks, claim_marks=source_marks(db, project.id, document.id, claims=True),
+        boards_pending=any(item and item.status in {"queued", "running"} for item in (current_task, current_claim)),
     )

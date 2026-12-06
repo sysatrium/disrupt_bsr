@@ -34,6 +34,8 @@ export interface SourceDetail extends Source {
   result: { findings: Finding[]; partial?: boolean } | null;
   finished_at: string | null;
   task_marks?: { action_id: string; title: string; line_from: number; line_to: number }[];
+  claim_marks?: SourceDetail['task_marks'];
+  boards_pending?: boolean;
 }
 
 export interface Evidence {
@@ -100,6 +102,42 @@ export interface TaskAction {
     evidence: Evidence;
   } | null;
   issues: ('missing' | 'overdue' | 'stale')[];
+  state: TaskState;
+  member_id: string | null;
+  member_name: string | null;
+  due_on: string | null;
+  overdue: boolean;
+}
+
+export type TaskState = 'new' | 'in_progress' | 'done' | 'cancelled';
+
+export interface Member {
+  id: string;
+  name: string;
+  joined: boolean;
+}
+
+export interface Invitation extends Member {
+  token: string;
+}
+
+export interface AssignedTask {
+  id: string;
+  project: string;
+  action: string;
+  state: TaskState;
+  due_on: string | null;
+  overdue: boolean;
+}
+
+export interface ProjectRun {
+  id: string;
+  step: string;
+  status: Status;
+  attempts: number;
+  created_at: string;
+  finished_at: string | null;
+  overdue_count: number | null;
 }
 
 export type TasksView = SnapshotCheck<{
@@ -118,6 +156,22 @@ export interface CheckedClaim {
 }
 
 export type ClaimsView = SnapshotCheck<{ claims: CheckedClaim[]; partial: boolean }>;
+
+export interface BoardClaim extends CheckedClaim {
+  id: string;
+  stated_on: string | null;
+  mentions: Evidence[];
+  mention_dates: Record<string, string | null>;
+  history: {
+    run_id: string;
+    checked_at: string;
+    verdict: CheckedClaim['verdict'];
+    explanation: string;
+    evidence: Evidence[];
+  }[];
+}
+
+export type ClaimBoard = SnapshotCheck<{ claims: BoardClaim[]; partial: boolean }>;
 
 export interface MinutesSummary {
   id: string;
@@ -192,6 +246,48 @@ export function getTasks(projectId: string, signal?: AbortSignal) {
 
 export function startTasks(projectId: string) {
   return request<TasksView>(`/projects/${projectId}/tasks`, { method: 'POST' });
+}
+
+export function updateTask(projectId: string, taskId: string, change: { state?: TaskState; member_id?: string | null }) {
+  return request<TasksView>(`/projects/${projectId}/tasks/${taskId}`, {
+    method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(change),
+  });
+}
+
+export function getTeam(projectId: string, signal?: AbortSignal) {
+  return request<Member[]>(`/projects/${projectId}/team`, { signal });
+}
+
+export function addMember(projectId: string, name: string) {
+  return request<Invitation>(`/projects/${projectId}/team`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name }),
+  });
+}
+
+export function renewInvitation(projectId: string, memberId: string) {
+  return request<Invitation>(`/projects/${projectId}/team/${memberId}/invitation`, { method: 'POST' });
+}
+
+export function acceptInvitation(token: string) {
+  return request<Member>('/team/accept', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token }),
+  });
+}
+
+export function getMyTasks(signal?: AbortSignal) {
+  return request<AssignedTask[]>('/my-tasks', { signal });
+}
+
+export function getClaimBoard(projectId: string, signal?: AbortSignal) {
+  return request<ClaimBoard>(`/projects/${projectId}/claim-board`, { signal });
+}
+
+export function getProjectRuns(projectId: string, signal?: AbortSignal) {
+  return request<ProjectRun[]>(`/projects/${projectId}/runs`, { signal });
+}
+
+export function startClaimBoard(projectId: string) {
+  return request<ClaimBoard>(`/projects/${projectId}/claim-board`, { method: 'POST' });
 }
 
 export function getClaims(projectId: string, transcriptId: string, signal?: AbortSignal) {

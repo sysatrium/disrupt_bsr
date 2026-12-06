@@ -45,7 +45,7 @@ def test_demo_import_is_isolated_and_repeats_are_idempotent():
         with SessionFactory.begin() as db:
             jobs = list(db.scalars(
                 select(AnalysisJob)
-                .where(AnalysisJob.project_id == UUID(project["id"]))
+                .where(AnalysisJob.project_id == UUID(project["id"]), AnalysisJob.step == "history")
                 .order_by(AnalysisJob.history_version)
             ))
             assert [len(job.snapshot) for job in jobs] == [5, 6]

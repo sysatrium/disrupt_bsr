@@ -6,20 +6,22 @@ from uuid import UUID
 
 from pydantic_ai import UnexpectedModelBehavior
 from pydantic_ai.exceptions import ModelHTTPError
-from sqlalchemy import and_, delete, or_, select, update
+from sqlalchemy import and_, delete, func, or_, select, update
 
 from . import config
 from .analysis import analyze, build_agent, recover_analysis
-from .claim_checks import ClaimsResult, analyze_claims, build_claims_agent
+from .claim_checks import BoardClaimsResult, ClaimsResult, analyze_claim_board, analyze_claims, build_claim_board_agent, build_claims_agent
 from .db import AnalysisJob, Document, GuestSession, MinutesReview, SessionFactory
 from .decisions import HistorySource, analyze_history, build_decision_agent
 from .minutes import MinutesChecked, MinutesGenerated, build_minutes_agents, check_minutes, generate_minutes
+from .project_boards import ScheduledTasksResult, queue_scheduled_tasks, scheduled_tasks, store_claims, store_tasks, task_rows
 from .repeats import RepeatResult, analyze_repeats, build_repeat_agent
 from .schemas import AnalysisResult, DecisionHistory
 from .task_checks import TaskResult, analyze_tasks, build_tasks_agent
 
 log = logging.getLogger("worker")
-JobResult = AnalysisResult | DecisionHistory | RepeatResult | MinutesGenerated | MinutesChecked | TaskResult | ClaimsResult
+JobResult = (AnalysisResult | DecisionHistory | RepeatResult | MinutesGenerated | MinutesChecked | TaskResult |
+             ClaimsResult | BoardClaimsResult | ScheduledTasksResult)
 
 
 @dataclass(frozen=True)
@@ -32,6 +34,7 @@ class ClaimedJob:
     review_id: UUID | None = None
     draft: list[str] | None = None
     failure: str | None = None
+    scheduled: ScheduledTasksResult | None = None
 
 
 def claim() -> ClaimedJob | None:
@@ -60,7 +63,10 @@ def claim() -> ClaimedJob | None:
         job.lease_until = now + timedelta(seconds=140)
         job.started_at = job.started_at or now
         sources = ()
-        if job.project_id is not None:
+        scheduled = None
+        if job.step == "task_schedule" and job.project_id is not None:
+            scheduled = scheduled_tasks(db, job.project_id, job.snapshot or [], now)
+        elif job.project_id is not None:
             ids = [review.transcript_id] if review else [UUID(item) for item in job.snapshot or []]
             rows = db.scalars(select(Document).where(Document.project_id == job.project_id, Document.id.in_(ids)))
             by_id = {document.id: document for document in rows}
@@ -70,7 +76,7 @@ def claim() -> ClaimedJob | None:
             )
         return ClaimedJob(
             job.id, job.attempts, content, sources, job.step, job.review_id,
-            review.draft if review else None, job.failure,
+            review.draft if review else None, job.failure, scheduled,
         )
 
 
@@ -81,18 +87,36 @@ def publish(claimed: ClaimedJob, result: JobResult | None = None, failure: str |
     else:
         values = {"status": "failed" if failure else "complete", "finished_at": now}
     with SessionFactory.begin() as db:
+        if isinstance(result, (TaskResult, BoardClaimsResult)):
+            db.execute(select(func.pg_advisory_xact_lock(3701692)))
         updated = db.execute(update(AnalysisJob).where(
             AnalysisJob.id == claimed.id, AnalysisJob.attempts == claimed.attempt, AnalysisJob.status == "running",
         ).values(
             **values, lease_until=None, failure=failure, model=config.MODEL,
             result=result.model_dump(mode="json") if result else None,
-        ))
-        if updated.rowcount and isinstance(result, MinutesGenerated):
+        ).returning(AnalysisJob.project_id, AnalysisJob.history_version)).first()
+        if updated and isinstance(result, MinutesGenerated):
             db.execute(update(MinutesReview).where(MinutesReview.id == claimed.review_id).values(
                 draft=[line.text for line in result.lines], version=1,
             ))
+        if updated and isinstance(result, (TaskResult, BoardClaimsResult)):
+            project_id, version = updated
+            ready = select(AnalysisJob).where(
+                AnalysisJob.project_id == project_id, AnalysisJob.step == claimed.step, AnalysisJob.status == "complete",
+            )
+            if not db.scalar(ready.where(AnalysisJob.history_version > version).limit(1)):
+                if isinstance(result, TaskResult):
+                    if not task_rows(db, project_id):
+                        previous = db.scalar(ready.where(AnalysisJob.history_version < version)
+                                             .order_by(AnalysisJob.history_version.desc()).limit(1))
+                        if previous:
+                            store_tasks(db, project_id, TaskResult.model_validate(previous.result))
+                            db.flush()
+                    store_tasks(db, project_id, result)
+                else:
+                    store_claims(db, project_id, claimed.id, now, result)
     log.info("run=%s attempt=%d status=%s saved=%s error=%s", claimed.id, claimed.attempt,
-             values["status"], bool(updated.rowcount), failure or "none")
+             values["status"], updated is not None, failure or "none")
 
 
 async def run_worker():
@@ -102,13 +126,19 @@ async def run_worker():
     generator, checker = build_minutes_agents()
     tasks_agent = build_tasks_agent()
     claims_agent = build_claims_agent()
+    claim_board_agent = build_claim_board_agent()
     next_cleanup = 0.0
+    next_schedule = 0.0
     while True:
         loop_time = asyncio.get_running_loop().time()
         if next_cleanup <= loop_time:
             with SessionFactory.begin() as db:
                 db.execute(delete(GuestSession).where(GuestSession.expires_at <= datetime.now(UTC)))
             next_cleanup = loop_time + 600
+        if next_schedule <= loop_time:
+            with SessionFactory.begin() as db:
+                queue_scheduled_tasks(db, datetime.now(UTC))
+            next_schedule = loop_time + 30
         claimed = claim()
         if not claimed:
             await asyncio.sleep(1)
@@ -126,6 +156,10 @@ async def run_worker():
                     result = await analyze_tasks(tasks_agent, claimed.sources)
                 elif claimed.step == "claims" and claimed.sources and claimed.sources[0].kind == "transcript":
                     result = await analyze_claims(claims_agent, claimed.sources)
+                elif claimed.step == "claim_board" and claimed.sources:
+                    result = await analyze_claim_board(claim_board_agent, claimed.sources)
+                elif claimed.step == "task_schedule" and claimed.scheduled is not None:
+                    result = claimed.scheduled
                 elif claimed.step == "minutes_generate" and len(claimed.sources) == 1:
                     result = await generate_minutes(generator, claimed.sources[0])
                 elif claimed.step == "minutes_check" and len(claimed.sources) == 1 and claimed.draft is not None:
@@ -141,12 +175,16 @@ async def run_worker():
             publish(claimed, failure="timeout", retry=True)
         except UnexpectedModelBehavior as error:
             log.info("run=%s step=%s output_error=%s", claimed.id, claimed.step, type(error.__cause__).__name__)
-            publish(claimed, failure="invalid_output", retry=claimed.step == "source")
+            publish(claimed, failure="invalid_output", retry=claimed.step in {"source", "claim_board"})
         except Exception as error:
             log.warning("run=%s error_type=%s", claimed.id, type(error).__name__)
             publish(claimed, failure="provider", retry=True)
         else:
-            publish(claimed, result=result)
+            try:
+                publish(claimed, result=result)
+            except Exception as error:
+                log.warning("run=%s publish_error=%s", claimed.id, type(error).__name__)
+                publish(claimed, failure="publish_error", retry=True)
 
 
 if __name__ == "__main__":

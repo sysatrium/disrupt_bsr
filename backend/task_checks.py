@@ -61,6 +61,11 @@ class TaskResult(BaseModel):
 class ReviewedAction(MatchedAction):
     id: UUID
     issues: list[TaskIssue]
+    state: Literal["new", "in_progress", "done", "cancelled"] = "new"
+    member_id: UUID | None = None
+    member_name: str | None = None
+    due_on: date | None = None
+    overdue: bool = False
 
 
 class TaskReport(BaseModel):

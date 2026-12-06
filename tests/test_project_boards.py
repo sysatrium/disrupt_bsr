@@ -1,0 +1,150 @@
+from datetime import UTC, date, datetime, timedelta
+from uuid import UUID, uuid4
+
+from fastapi.testclient import TestClient
+import pytest
+from sqlalchemy import select
+
+from backend.api import app
+from backend.claim_checks import BoardClaimsDraft, ground_board_claims
+from backend.db import AnalysisJob, SessionFactory
+from backend.decisions import HistorySource, prepare_history
+from backend.project_boards import queue_scheduled_tasks, scheduled_tasks
+from backend.task_checks import TaskDraft, TaskInputs, ground_actions
+from backend.worker import ClaimedJob, publish
+
+
+def project_for(client):
+    client.get('/api/projects').raise_for_status()
+    identifier = client.post('/api/projects', json={'title': 'Контроль S5'}).json()['id']
+    return f'/api/projects/{identifier}', UUID(identifier)
+
+
+def upload(client, project, name, kind, content, day, key=None):
+    response = client.post(f'{project}/documents', params={'name': name, 'kind': kind, 'meeting_date': day.isoformat()},
+                           headers={'Idempotency-Key': str(key or uuid4())}, content=content.encode())
+    assert response.status_code == 202, response.text
+    return HistorySource(UUID(response.json()['id']), name, kind, day, content)
+
+
+def finish(run_id, result, *, repeat_expired_attempt=False):
+    with SessionFactory.begin() as db:
+        job = db.get(AnalysisJob, UUID(run_id))
+        step = job.step
+        job.status = 'running'
+        job.attempts = 2 if repeat_expired_attempt else 1
+    if repeat_expired_attempt:
+        publish(ClaimedJob(UUID(run_id), 1, None, step=step), result=result)
+        with SessionFactory() as db:
+            assert db.get(AnalysisJob, UUID(run_id)).status == 'running'
+    publish(ClaimedJob(UUID(run_id), 2 if repeat_expired_attempt else 1, None, step=step), result=result)
+
+
+def action_result(sources, *, highlights_last=False):
+    primary = len(sources) if highlights_last else 1
+    action = {
+        'source': primary, 'line_from': 1, 'line_to': 1, 'assignee': 'Вера', 'due_quote': 'до 2 декабря 2026 года',
+        'action': 'Подготовить сводку отклонений' if highlights_last else 'Собрать сводку отклонений',
+        'mentions': [{'source': index, 'line_from': 1, 'line_to': 1} for index in range(1, len(sources) + 1) if index != primary],
+    }
+    return ground_actions(TaskDraft.model_validate({'actions': [action]}), TaskInputs(prepare_history(tuple(sources)), None, {}))
+
+
+def test_automatic_workflow_preserves_assignment_status_and_daily_check():
+    with TestClient(app) as owner, TestClient(app) as participant, TestClient(app) as outsider:
+        project, project_id = project_for(owner)
+        first = upload(owner, project, 'meeting.txt', 'transcript', 'Вера, собери сводку отклонений до 2 декабря 2026 года.', date(2026, 12, 1))
+        pending = owner.get(f'{project}/tasks').json()
+        assert pending['status'] == 'queued'
+        assert pending['registry_name'] is None
+        result = action_result([first])
+        finish(pending['run_id'], result, repeat_expired_attempt=True)
+        card = owner.get(f'{project}/tasks').json()['result']['actions'][0]
+        assert card['state'] == 'new' and card['due_on'] == '2026-12-02'
+
+        invite = owner.post(f'{project}/team', json={'name': 'Вера'}).json()
+        patch = owner.patch(f"{project}/tasks/{card['id']}", json={'member_id': invite['id'], 'state': 'in_progress'})
+        assert patch.status_code == 200
+        participant.get('/api/projects')
+        assert participant.get('/api/my-tasks').json() == []
+        assert participant.post('/api/team/accept', json={'token': invite['token']}).status_code == 200
+        assert participant.post('/api/team/accept', json={'token': invite['token']}).status_code == 404
+        assert participant.get(f'{project}/tasks').status_code == 404
+        assert participant.get(f'{project}/documents/{first.document_id}').status_code == 404
+        outsider.get('/api/projects')
+        assert outsider.get('/api/my-tasks').json() == []
+        assigned = participant.get('/api/my-tasks').json()
+        assert [(item['id'], item['state']) for item in assigned] == [(card['id'], 'in_progress')]
+
+        other = upload(owner, project, 'reminder.txt', 'correspondence', 'Вера, напоминание: подготовь сводку отклонений до 2 декабря 2026 года.', date(2026, 12, 2))
+        next_run = owner.get(f'{project}/tasks').json()['run_id']
+        assert pending['run_id'] != next_run
+        finish(next_run, action_result([first, other], highlights_last=True))
+        cards = owner.get(f'{project}/tasks').json()['result']['actions']
+        assert len(cards) == 1
+        assert (cards[0]['id'], cards[0]['state'], cards[0]['member_id']) == (card['id'], 'in_progress', invite['id'])
+        assert cards[0]['mentions'][0]['document_id'] == str(other.document_id)
+        assert owner.get(f'{project}/documents/{other.document_id}').json()['task_marks'][0]['action_id'] == card['id']
+
+        now = datetime.now(UTC) + timedelta(days=2)
+        with SessionFactory.begin() as db:
+            queue_scheduled_tasks(db, now)
+            queue_scheduled_tasks(db, now)
+            runs = list(db.scalars(select(AnalysisJob).where(AnalysisJob.project_id == project_id, AnalysisJob.step == 'task_schedule')))
+            assert len(runs) == 1 and runs[0].snapshot == [card['id']]
+            assert scheduled_tasks(db, project_id, runs[0].snapshot, now).overdue_ids == [UUID(card['id'])]
+
+
+def verdict_result(sources, verdict, *, mentions=(), witnesses=()):
+    return ground_board_claims(BoardClaimsDraft.model_validate({'claims': [{
+        'source': 1, 'line_from': 1, 'line_to': 1, 'assertion': sources[0].content,
+        'fact': 'ДК-21 назначил владельца запуска', 'period': 'ДК-21', 'verdict': verdict,
+        'explanation': 'Документ о назначении найден.' if verdict == 'supported' else 'Нужно решение о назначении владельца.',
+        'mentions': list(mentions), 'related': list(witnesses),
+    }]}), prepare_history(tuple(sources)))
+
+
+def test_claim_board_rechecks_keeps_history_and_marks_every_mention():
+    with TestClient(app) as owner:
+        project, _ = project_for(owner)
+        first = upload(owner, project, 'meeting.txt', 'transcript', 'На ДК-21 уже назначили владельца запуска.', date(2026, 11, 24))
+        first_run = owner.get(f'{project}/claim-board').json()['run_id']
+        finish(first_run, verdict_result([first], 'insufficient_evidence'))
+        as_saved = owner.get(f'{project}/claim-board').json()['result']['claims'][0]
+        assert as_saved['verdict'] == 'insufficient_evidence' and len(as_saved['history']) == 1
+
+        repeat = upload(owner, project, 'message.txt', 'correspondence', 'Владелец запуска был назначен на ДК-21.', date(2026, 11, 25))
+        new_run = owner.get(f'{project}/claim-board').json()['run_id']
+        mention = {'source': 2, 'line_from': 1, 'line_to': 1}
+        finish(new_run, verdict_result([first, repeat], 'insufficient_evidence', mentions=[mention]))
+        confirmed = upload(owner, project, 'approval.txt', 'document',
+                           'Владелец запуска назначен 22 ноября 2026 года решением ДК-21.', date(2026, 11, 28))
+        witness = {'source': 3, 'line_from': 1, 'line_to': 1, 'effective_on': '2026-11-22'}
+        newest_run = owner.get(f'{project}/claim-board').json()['run_id']
+        finish(newest_run, verdict_result([first, repeat, confirmed], 'supported', mentions=[mention], witnesses=[witness]))
+
+        cards = owner.get(f'{project}/claim-board').json()['result']['claims']
+        assert len(cards) == 1 and cards[0]['id'] == as_saved['id']
+        assert [event['verdict'] for event in cards[0]['history']] == ['insufficient_evidence', 'supported']
+        assert cards[0]['related'][0]['document_id'] == str(confirmed.document_id)
+        for source in [first, repeat]:
+            document = owner.get(f'{project}/documents/{source.document_id}').json()
+            assert document['claim_marks'][0]['action_id'] == as_saved['id']
+        late = HistorySource(uuid4(), 'later.txt', 'document', date(2026, 11, 28), 'Назначили владельца 28 ноября 2026 года.')
+        with pytest.raises(ValueError, match='позднего документа'):
+            verdict_result([first, repeat, late], 'supported', mentions=[mention], witnesses=[{**witness, 'effective_on': '2026-11-28'}])
+
+
+def test_a_repeated_statement_cannot_be_its_own_corroborating_document():
+    first = HistorySource(uuid4(), 'first.txt', 'transcript', date(2026, 11, 24), 'Владельца запуска назначили на ДК-21.')
+    repeat = HistorySource(uuid4(), 'repeat.txt', 'correspondence', date(2026, 11, 25), 'На ДК-21 был назначен владелец запуска.')
+    mention = {'source': 2, 'line_from': 1, 'line_to': 1}
+    output = BoardClaimsDraft.model_validate({'claims': [{
+        'source': 1, 'line_from': 1, 'line_to': 1, 'assertion': first.content,
+        'fact': 'ДК-21 назначил владельца запуска', 'verdict': 'supported', 'explanation': 'Упоминается в переписке.',
+        'mentions': [mention], 'related': [mention],
+    }]})
+    report = ground_board_claims(output, prepare_history((first, repeat)), strict=False)
+    assert report.claims[0].verdict == 'insufficient_evidence'
+    assert report.claims[0].related == []
+    assert report.claims[0].mentions[0].document_id == repeat.document_id

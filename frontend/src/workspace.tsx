@@ -1,12 +1,13 @@
 import * as Dialog from '@radix-ui/react-dialog';
-import { ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUpRight, AudioLines, Check, ChevronRight, CircleAlert, ClipboardCheck, ClipboardList, FileText, Folder, FolderOpen, History, Layers3, ListRestart, LoaderCircle, Plus, ScanText, ShieldCheck, Sparkles, Upload, X } from 'lucide-react';
+import { ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUpRight, AudioLines, Check, ChevronRight, CircleAlert, ClipboardCheck, ClipboardList, FileText, Folder, FolderOpen, History, Layers3, ListRestart, LoaderCircle, Plus, ScanText, Settings, ShieldCheck, Sparkles, Upload, X } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
-import { addDemoMaterial, createProject, getProjects, getSource, getSources, startDemo, uploadSource } from './api';
-import type { Finding, Project, Source, SourceDetail, SourceKind, Status } from './api';
+import { addDemoMaterial, createProject, getProjectRuns, getProjects, getSource, getSources, startDemo, uploadSource } from './api';
+import type { Finding, Project, ProjectRun, Source, SourceDetail, SourceKind, Status } from './api';
 import { Decisions } from './decisions';
 import { Minutes, Repeats } from './meeting-review';
 import { Claims, Tasks } from './project-checks';
+import { MyTasks, Team } from './team';
 
 const STATUS_TEXT: Record<Status, string> = {
   queued: 'В очереди', running: 'Анализируется', complete: 'Готово', failed: 'Ошибка',
@@ -57,6 +58,8 @@ const WORKSPACE_TABS = [
   { section: 'minutes', label: 'Протокол', icon: ClipboardCheck },
   { section: 'tasks', label: 'Поручения', icon: ClipboardList },
   { section: 'claims', label: 'Утверждения', icon: ShieldCheck },
+  { section: 'settings', label: 'Настройки', icon: Settings },
+  { section: 'runs', label: 'Журнал', icon: ListRestart },
 ] as const;
 type WorkspaceSection = (typeof WORKSPACE_TABS)[number]['section'];
 
@@ -66,6 +69,7 @@ function route() {
   return {
     project: resource === 'projects' ? project : undefined, section: activeSection,
     source: activeSection === 'sources' ? item : undefined, review: activeSection === 'minutes' ? item : undefined,
+    board: resource === 'my-tasks' || resource === 'invite', invitation: resource === 'invite' ? window.location.hash.slice(1) : null,
   };
 }
 
@@ -156,6 +160,12 @@ export function App() {
     setPage(route());
   }
 
+  function showMyTasks(replace = false) {
+    if (replace) window.history.replaceState(null, '', '/my-tasks');
+    else if (window.location.pathname !== '/my-tasks') window.history.pushState(null, '', '/my-tasks');
+    setPage(route());
+  }
+
   async function createDemo() {
     if (creatingDemo) return;
     if (!demoKey.current) demoKey.current = crypto.randomUUID();
@@ -179,7 +189,8 @@ export function App() {
       </button>
       <nav className="project-nav" aria-label="Проекты">
         <div className="nav-header"><span>Проекты</span><button className="icon-button sidebar-add" aria-label="Новый проект" onClick={() => setCreating(true)} disabled={!projects}><Plus size={19} /></button></div>
-        <button className={`nav-item ${!page.project ? 'current' : ''}`} onClick={() => navigate()} aria-current={!page.project ? 'page' : undefined}><Layers3 size={17} />Все проекты</button>
+        <button className={`nav-item ${!page.project && !page.board ? 'current' : ''}`} onClick={() => navigate()} aria-current={!page.project && !page.board ? 'page' : undefined}><Layers3 size={17} />Все проекты</button>
+        <button className={`nav-item ${page.board ? 'current' : ''}`} onClick={() => showMyTasks()} aria-current={page.board ? 'page' : undefined}><ClipboardList size={17} />Мои поручения</button>
         {(projects ?? []).map((item) => <button key={item.id} className={`nav-item ${project?.id === item.id ? 'current' : ''}`} onClick={() => navigate(item.id)} aria-current={project?.id === item.id ? 'page' : undefined}><Folder size={17} /><span title={item.title}>{item.title}</span></button>)}
       </nav>
       <div className="sidebar-footer"><div className="avatar">Г</div><div><strong>Гостевой доступ</strong><small>Проекты в этом браузере</small></div></div>
@@ -188,12 +199,14 @@ export function App() {
       <header className="topbar">
         <button onClick={() => navigate()}>Проекты</button>
         {project && <><ChevronRight size={14} /><span aria-current="page">{project.title}</span></>}
+        <button className="topbar-my-tasks" onClick={() => showMyTasks()}>Мои поручения</button>
         <span className="topbar-caption"><span />Рабочее пространство</span>
       </header>
       {problem && <div className="page"><Alert>{problem} <button className="text-button" onClick={() => { setProblem(''); setRetry((value) => value + 1); }}>Повторить</button></Alert></div>}
       {!problem && !projects && <div className="page loading" role="status"><LoaderCircle className="spin" size={20} />Загружаем проекты…</div>}
       {projects && page.project && !project && <div className="page"><Alert>Этот проект недоступен в текущем сеансе. <button className="text-button" onClick={() => navigate()}>К проектам</button></Alert></div>}
-      {projects && !page.project && <div className="page">
+      {projects && page.board && <MyTasks invitation={page.invitation} onAccepted={() => showMyTasks(true)} />}
+      {projects && !page.project && !page.board && <div className="page">
         <div className="page-heading"><div><h1>Проекты</h1><p>Загружайте рабочие документы и проверяйте выводы по источникам.</p></div><button className="button secondary" onClick={() => setCreating(true)}><Plus size={19} />Новый проект</button></div>
         <section className="demo-callout panel" aria-label="Учебный проект">
           <span className="tile-icon"><Sparkles size={22} /></span>
@@ -360,6 +373,8 @@ function Workspace({ project, sourceId, section, reviewId, openSource, openSecti
       openReview={(item) => openSection('minutes', item)} onSource={openSource} />}
     {section === 'tasks' && sources && <Tasks projectId={project.id} sources={sources} onSource={openSource} />}
     {section === 'claims' && sources && <Claims projectId={project.id} sources={sources} onSource={openSource} />}
+    {section === 'settings' && <Team projectId={project.id} />}
+    {section === 'runs' && <RunJournal projectId={project.id} />}
     {section !== 'decisions' && !problem && !sources && <div className="loading" role="status"><LoaderCircle className="spin" size={20} />Загружаем источники…</div>}
     {showingSources && sources && sources.length === 0 && !sourceId && <section className="first-upload"><div className="section-intro"><span className="tile-icon"><ScanText size={21} /></span><div><h2>Добавьте первый источник</h2><p>Например, текст встречи, протокол или рабочую заметку.</p></div></div><UploadForm projectId={project.id} onUploaded={uploaded} /></section>}
     {showingSources && sources && (sources.length > 0 || sourceId) && <div className="workspace-grid">
@@ -375,6 +390,44 @@ function Workspace({ project, sourceId, section, reviewId, openSource, openSecti
       {uploading && <UploadForm projectId={project.id} onUploaded={uploaded} />}
     </Modal>
   </div>;
+}
+
+const RUN_STEPS: Record<string, string> = {
+  source: 'Анализ источника', history: 'История решений', repeats: 'Повторы', tasks: 'Сбор и сверка поручений',
+  claims: 'Проверка расшифровки', claim_board: 'Проверка утверждений', task_schedule: 'Плановая проверка сроков',
+  minutes_generate: 'Черновик протокола', minutes_check: 'Сверка протокола',
+};
+
+function RunJournal({ projectId }: { projectId: string }) {
+  const [runs, setRuns] = useState<ProjectRun[] | null>(null);
+  const [problem, setProblem] = useState('');
+  useEffect(() => {
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    async function read() {
+      try {
+        const data = await getProjectRuns(projectId, controller.signal);
+        if (!controller.signal.aborted) { setRuns(data); setProblem(''); }
+      } catch (error) {
+        if (!controller.signal.aborted) setProblem(formatError(error));
+      }
+      if (!controller.signal.aborted) timer = setTimeout(read, 5000);
+    }
+    void read();
+    return () => { controller.abort(); clearTimeout(timer); };
+  }, [projectId]);
+  return <section className="meeting-review" aria-labelledby="run-heading">
+    <div className="section-intro"><span className="tile-icon"><ListRestart size={22} /></span><div><h2 id="run-heading">Журнал запусков</h2></div></div>
+    {problem && <Alert>{problem}</Alert>}
+    {!runs && !problem && <p role="status">Загружаем запуски…</p>}
+    {runs?.length === 0 && <p className="panel decision-empty">В проекте ещё не было запусков.</p>}
+    {!!runs?.length && <ul className="panel team-list">{runs.map((run) => <li key={run.id}>
+      <div><strong>{RUN_STEPS[run.step] ?? 'Обработка проекта'}</strong>
+        <p>{new Date(run.finished_at ?? run.created_at).toLocaleString('ru-RU', { dateStyle: 'medium', timeStyle: 'short' })}
+          {run.attempts > 1 && ` · Попыток: ${run.attempts}`}{run.overdue_count !== null && ` · Просрочено: ${run.overdue_count}`}</p></div>
+      <Chip status={run.status} />
+    </li>)}</ul>}
+  </section>;
 }
 
 function initialEvidence() {
@@ -400,7 +453,7 @@ function SourcePanel({ projectId, sourceId }: { projectId: string; sourceId: str
         if (controller.signal.aborted) return;
         setSource(data);
         setProblem('');
-        if (data.status === 'queued' || data.status === 'running') timer = setTimeout(load, 1400);
+        if (data.status === 'queued' || data.status === 'running' || data.boards_pending) timer = setTimeout(load, 1400);
       } catch (error) { if (!controller.signal.aborted) setProblem(formatError(error)); }
     }
     void load();
@@ -427,7 +480,8 @@ function SourcePanel({ projectId, sourceId }: { projectId: string; sourceId: str
   if (!source) return <div className="panel loading" role="status"><LoaderCircle className="spin" size={20} />Открываем источник…</div>;
   const isPending = source.status === 'queued' || source.status === 'running';
   const extracted = ['.docx', '.pptx', '.xls'].includes(sourceExtension(source.name));
-  const taskMarks = source.task_marks ?? [];
+  const marks = [...(source.task_marks ?? []).map((mark) => ({ ...mark, section: 'tasks', type: 'task', label: 'Поручение' })),
+    ...(source.claim_marks ?? []).map((mark) => ({ ...mark, section: 'claims', type: 'claim', label: 'Утверждение' }))];
   return <section className="panel" aria-label="Источник и анализ">
     <div className="panel-header"><div className="panel-heading"><span className="tile-icon"><FileText size={20} /></span><div><h2>{source.name}</h2><p>Загружен {dateLabel(source.created_at)}</p></div></div><Chip status={source.status} /></div>
     <div className="view-switch" aria-label="Раздел источника">
@@ -439,16 +493,16 @@ function SourcePanel({ projectId, sourceId }: { projectId: string; sourceId: str
       <div className="source-lines" tabIndex={0} aria-label="Текст источника">{source.content.split('\n').map((line, index) => {
         const number = index + 1;
         const highlighted = evidence && number >= evidence.line_from && number <= evidence.line_to;
-        const marked = taskMarks.some((mark) => number >= mark.line_from && number <= mark.line_to);
-        const starts = taskMarks.filter((mark) => mark.line_from === number);
+        const marked = marks.some((mark) => number >= mark.line_from && number <= mark.line_to);
+        const starts = marks.filter((mark) => mark.line_from === number);
         return <div key={number} id={`L${number}`} ref={number === evidence?.line_from ? activeLine : undefined}
           className={[highlighted ? 'highlighted' : '', marked ? 'task-marked' : ''].filter(Boolean).join(' ')}>
           <span aria-hidden="true">{number}</span>
           <div className="source-line-text">
             <p>{line || '\u00a0'}</p>
             {starts.length > 0 && <div className="source-task-marks">{starts.map((mark) =>
-              <a key={`${mark.action_id}-${mark.line_to}`} className="source-task-mark" aria-label={`Поручение: ${mark.title}`}
-                href={`/projects/${projectId}/tasks#task-${mark.action_id}`}>Поручение <ArrowUpRight size={12} /></a>
+              <a key={`${mark.type}-${mark.action_id}-${mark.line_to}`} className="source-task-mark" aria-label={`${mark.label}: ${mark.title}`}
+                href={`/projects/${projectId}/${mark.section}#${mark.type}-${mark.action_id}`}>{mark.label} <ArrowUpRight size={12} /></a>
             )}</div>}
           </div>
         </div>;

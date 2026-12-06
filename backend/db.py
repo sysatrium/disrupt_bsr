@@ -50,6 +50,38 @@ class Document(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class TeamMember(Base):
+    __tablename__ = "team_members"
+    __table_args__ = (UniqueConstraint("project_id", "guest_id"),)
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    project_id: Mapped[UUID] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    name: Mapped[str] = mapped_column(String(100))
+    guest_id: Mapped[UUID | None] = mapped_column(ForeignKey("guest_sessions.id", ondelete="SET NULL"))
+    invitation_hash: Mapped[str | None] = mapped_column(String(64), unique=True)
+    invitation_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class ProjectTask(Base):
+    __tablename__ = "project_tasks"
+    __table_args__ = (CheckConstraint("state IN ('new', 'in_progress', 'done', 'cancelled')", name="ck_project_task_state"),)
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    project_id: Mapped[UUID] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    state: Mapped[str] = mapped_column(String(16), server_default="new")
+    member_id: Mapped[UUID | None] = mapped_column(ForeignKey("team_members.id", ondelete="SET NULL"), index=True)
+    data: Mapped[dict] = mapped_column(JSONB)
+
+
+class ProjectClaim(Base):
+    __tablename__ = "project_claims"
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    project_id: Mapped[UUID] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    data: Mapped[dict] = mapped_column(JSONB)
+    history: Mapped[list[dict]] = mapped_column(JSONB)
+
+
 class MinutesReview(Base):
     __tablename__ = "minutes_reviews"
 
@@ -82,7 +114,7 @@ class AnalysisJob(Base):
         CheckConstraint(
             "(step = 'source' AND document_id IS NOT NULL AND project_id IS NULL AND review_id IS NULL "
             "AND history_version IS NULL AND snapshot IS NULL) OR "
-            "(step IN ('history', 'repeats', 'tasks', 'claims') AND document_id IS NULL AND project_id IS NOT NULL AND review_id IS NULL "
+            "(step IN ('history', 'repeats', 'tasks', 'claims', 'claim_board', 'task_schedule') AND document_id IS NULL AND project_id IS NOT NULL AND review_id IS NULL "
             "AND history_version IS NOT NULL AND snapshot IS NOT NULL) OR "
             "(step IN ('minutes_generate', 'minutes_check') AND document_id IS NULL AND project_id IS NOT NULL "
             "AND review_id IS NOT NULL AND history_version IS NULL AND snapshot IS NULL)",
