@@ -124,6 +124,7 @@ export function MyTasks({ invitation, onAccepted }: { invitation: string | null;
     {visible?.map((task) => <article className="panel project-check-card assigned-card" key={task.id}>
       <div className="section-intro"><span className="tile-icon"><ClipboardList size={20} /></span><div><h2>{task.action}</h2><p>{task.project}</p></div></div>
       <div className="project-check-tags"><span className="decision-status proposed">{TASK_STATES[task.state]}</span>
+        {task.requires_review && <span className="decision-status disputed">Требует проверки</span>}
         <CreationDate item={task} />
         {task.overdue && <span className="decision-status disputed">Просрочено</span>}
         {task.due_on && <span>Срок · {displayDate(task.due_on)}</span>}</div>

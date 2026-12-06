@@ -33,12 +33,12 @@ function QuestionCard({ projectId, question, tasks, onSource, onChange }: {
   return <article className="panel project-check-card" id={`question-${question.id}`}>
     <div className="project-check-tags"><span className={`decision-status ${question.state === 'closed' ? 'confirmed' : 'proposed'}`}>
       {STATES[question.state]}
-    </span><CreationDate item={question} /></div>
+    </span>{question.requires_review && <span className="decision-status disputed">Требует проверки</span>}<CreationDate item={question} /></div>
     <h3>{question.question}</h3>
-    <div className="task-mentions"><p className="check-evidence-label">Упоминания</p><ul>{question.mentions.map((mention) =>
+    {question.mentions.length > 0 && <div className="task-mentions"><p className="check-evidence-label">Упоминания</p><ul>{question.mentions.map((mention) =>
       <li key={`${mention.document_id}-${mention.line_from}-${mention.line_to}`}>
         <EvidenceLink projectId={projectId} evidence={mention} onSource={onSource} />
-      </li>)}</ul></div>
+      </li>)}</ul></div>}
     {task && <div className="check-record">
       <p className="check-evidence-label">Связанное поручение</p>
       <a className="text-button" href={`/projects/${projectId}/tasks#task-${task.id}`}>{task.action}<ArrowUpRight size={14} /></a>

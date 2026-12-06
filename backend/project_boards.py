@@ -56,6 +56,7 @@ class AssignedTask(BaseModel):
     overdue: bool
     created_at: datetime | None = None
     source_uploaded_at: datetime | None = None
+    requires_review: bool = False
 
 
 class ProjectRun(BaseModel):
@@ -66,6 +67,8 @@ class ProjectRun(BaseModel):
     created_at: datetime
     finished_at: datetime | None
     overdue_count: int | None = None
+    source_name: str | None = None
+    invalidated_reviews: int | None = None
 
 
 class VerdictEvent(BaseModel):
@@ -142,7 +145,7 @@ def visible_task_rows(db: Session, project_id: UUID) -> list[ProjectTask]:
     linked = set(db.scalars(select(ProjectQuestion.task_id).where(ProjectQuestion.project_id == project_id)))
     full = [ref for _, action in indexed if action.origin == "source" and is_actionable(action) for ref in action.references()]
     return [row for row, action in indexed
-            if row.state != "new" or row.member_id or row.id in linked or (
+            if action.requires_review or row.state != "new" or row.member_id or row.id in linked or (
                 is_actionable(action) and (action.origin != "source_finding"
                 or not any(overlaps(mention, action.evidence) for mention in full)))]
 
@@ -190,7 +193,7 @@ def store_tasks(db: Session, project_id: UUID, result: TaskResult) -> None:
             used.add(row.id)
             references = distinct_evidence([*previous.references(), *action.references()])
             action = action.model_copy(update={
-                "evidence": previous.evidence, "mentions": references[1:], "date": previous.date,
+                "evidence": references[0], "mentions": references[1:], "date": previous.date if previous.evidence else action.date,
                 "assignee": action.assignee or previous.assignee, "due_quote": action.due_quote or previous.due_quote,
             })
             row.data = action.model_dump(mode="json")
@@ -212,6 +215,7 @@ def store_questions(db: Session, project_id: UUID, result: QuestionsResult) -> N
                 "question": previous.question,
                 "mentions": distinct_evidence([*previous.mentions, *question.mentions]),
                 "suggested_answer": question.suggested_answer or previous.suggested_answer,
+                "requires_review": previous.requires_review,
             })
             row.data = question.model_dump(mode="json")
         else:
@@ -237,7 +241,7 @@ def store_claims(db: Session, project_id: UUID, run_id: UUID, now: datetime, res
         else:
             row = ProjectClaim(project_id=project_id, history=[])
             db.add(row)
-        if not matched or previous.verdict != claim.verdict or previous.related != claim.related:
+        if not matched or not row.history or previous.verdict != claim.verdict or previous.related != claim.related:
             row.history = [*row.history, VerdictEvent(
                 run_id=run_id, checked_at=now, verdict=claim.verdict, explanation=claim.explanation,
                 evidence=claim.related,
@@ -299,7 +303,8 @@ def project_claim_board(db: Session, project: Project) -> ClaimBoardView:
         return ClaimBoardView(status="idle")
     claims = [BoardClaimView(**row.data, id=row.id, history=row.history) for row in claim_rows(db, project.id)]
     data = published.result if published else None
-    report = ClaimBoardReport(claims=claims, partial=data["partial"], unchecked=data.get("unchecked", [])) if data else None
+    report = ClaimBoardReport(claims=claims, partial=bool(data and data.get("partial")),
+                              unchecked=data.get("unchecked", []) if data else []) if data or claims else None
     outdated = published and (published.id != current.id or data.get("schema_version", 1) < CLAIM_BOARD_VERSION)
     return ClaimBoardView(status=current.status, run_id=current.id, outdated=bool(outdated),
                           result=report)

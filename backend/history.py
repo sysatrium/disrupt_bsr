@@ -10,6 +10,7 @@ from .schemas import DecisionEvidence, DecisionHistory, DecisionHistoryView
 
 HISTORY_KINDS = {"note", "document", "minutes", "transcript", "decision", "correspondence"}
 REPEAT_KINDS = {"note", "minutes", "transcript"}
+CLAIM_SOURCES = HISTORY_KINDS - {"transcript"}
 MONTHS = dict(zip(
     ("января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"),
     range(1, 13), strict=True,

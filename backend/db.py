@@ -127,7 +127,8 @@ class AnalysisJob(Base):
         CheckConstraint(
             "(step = 'source' AND document_id IS NOT NULL AND project_id IS NULL AND review_id IS NULL "
             "AND history_version IS NULL AND snapshot IS NULL) OR "
-            "(step IN ('history', 'repeats', 'tasks', 'claims', 'claim_board', 'task_schedule', 'questions') AND document_id IS NULL AND project_id IS NOT NULL AND review_id IS NULL "
+            "(step IN ('history', 'repeats', 'tasks', 'claims', 'claim_board', 'task_schedule', 'questions', 'source_delete') "
+            "AND document_id IS NULL AND project_id IS NOT NULL AND review_id IS NULL "
             "AND history_version IS NOT NULL AND snapshot IS NOT NULL) OR "
             "(step IN ('minutes_generate', 'minutes_check') AND document_id IS NULL AND project_id IS NOT NULL "
             "AND review_id IS NOT NULL AND history_version IS NULL AND snapshot IS NULL)",
