@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from .claim_checks import BoardClaim, BoardClaimsResult, Verdict, claim_fact_key
+from .claim_checks import BoardClaim, BoardClaimsResult, Verdict, claim_fact_key, is_current_action
 from .db import AnalysisJob, Document, Project, ProjectClaim, ProjectTask, TeamMember
 from .history import HISTORY_KINDS, MONTHS, snapshot_ids, snapshot_jobs, snapshot_results
 from .schemas import DecisionEvidence, Status, TaskMark
@@ -123,7 +123,8 @@ def task_rows(db: Session, project_id: UUID) -> list[ProjectTask]:
 
 
 def claim_rows(db: Session, project_id: UUID) -> list[ProjectClaim]:
-    return list(db.scalars(select(ProjectClaim).where(ProjectClaim.project_id == project_id).order_by(ProjectClaim.id)))
+    rows = db.scalars(select(ProjectClaim).where(ProjectClaim.project_id == project_id).order_by(ProjectClaim.id))
+    return [row for row in rows if not is_current_action(row.data["assertion"])]
 
 
 def find_existing(candidate, available, fingerprint):

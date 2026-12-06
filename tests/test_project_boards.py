@@ -148,3 +148,13 @@ def test_a_repeated_statement_cannot_be_its_own_corroborating_document():
     assert report.claims[0].verdict == 'insufficient_evidence'
     assert report.claims[0].related == []
     assert report.claims[0].mentions[0].document_id == repeat.document_id
+
+
+def test_a_direct_assignment_is_not_shown_as_a_fact():
+    line = 'Вера, подготовь сводку отклонений к понедельнику.'
+    source = HistorySource(uuid4(), 'first.txt', 'transcript', date(2026, 11, 24), line)
+    output = BoardClaimsDraft.model_validate({'claims': [{
+        'source': 1, 'line_from': 1, 'line_to': 1, 'assertion': line,
+        'fact': 'Сводку отклонений подготовит Вера', 'verdict': 'insufficient_evidence', 'explanation': 'Упоминается в расшифровке.',
+    }]})
+    assert ground_board_claims(output, prepare_history((source,))).claims == []

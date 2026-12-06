@@ -17,6 +17,12 @@ from .task_checks import action_key, distinct_evidence
 
 Verdict = Literal["supported", "contradicted", "insufficient_evidence"]
 LIVE_ACTION = re.compile(r"^(?:(?:согласен|согласна|хорошо)(?:[,.:]\s*|\s+))?(?:фиксируем|решаем|предлагаю|поручаю)\b", re.I)
+DIRECTIVE = re.compile(
+    r"^(?:\[[^]]+\]\s*)?(?:[^:\n]{1,60}:\s*)?(?:[а-яё-]+(?:\s+[а-яё-]+){0,2},\s*)?"
+    r"(?:подготовь(?:те)?|собери(?:те)?|пришли(?:те)?|отправь(?:те)?|сделай(?:те)?|проверь(?:те)?|"
+    r"назначь(?:те)?|закажи(?:те)?|оформи(?:те)?|добавь(?:те)?|предоставь(?:те)?|уточни(?:те)?)\b",
+    re.I,
+)
 
 
 class ClaimDraft(BaseModel):
@@ -178,6 +184,10 @@ def witness_matches_day(quote: str, day: date) -> bool:
     return any(re.search(rf"(?<!\d){pattern}(?!\d)", quote, re.I) for pattern in patterns)
 
 
+def is_current_action(assertion: str) -> bool:
+    return bool(LIVE_ACTION.match(assertion) or DIRECTIVE.match(assertion))
+
+
 def ground_board_claims(output: BoardClaimsDraft, inputs: HistoryInput, *, strict: bool = True) -> BoardClaimsResult:
     claims = []
     seen = set()
@@ -187,8 +197,10 @@ def ground_board_claims(output: BoardClaimsDraft, inputs: HistoryInput, *, stric
             source, quote = evidence_at(inputs, item.source, item.line_from, item.line_to)
             assertion = item.assertion.strip()
             match = re.search(re.escape(assertion), quote.quote, re.IGNORECASE) if assertion else None
-            if source.kind not in CLAIM_ORIGINS or not match or LIVE_ACTION.match(assertion):
+            if source.kind not in CLAIM_ORIGINS or not match:
                 raise ValueError("Цитируйте дословное утверждение о ранее существовавшем факте из одного из пяти типов источников.")
+            if is_current_action(assertion):
+                continue
             group = [evidence_at(inputs, ref.source, ref.line_from, ref.line_to) for ref in item.mentions]
             if any(other.kind not in CLAIM_ORIGINS for other, _ in group):
                 raise ValueError("Упоминание должно быть репликой о факте, а не справочным документом.")
@@ -203,7 +215,10 @@ def ground_board_claims(output: BoardClaimsDraft, inputs: HistoryInput, *, stric
         for ref in item.related:
             try:
                 witness, evidence = evidence_at(inputs, ref.source, ref.line_from, ref.line_to)
-                if evidence.document_id == quote.document_id or evidence in references:
+                if evidence.document_id == quote.document_id or any(
+                    evidence.document_id == mention.document_id and evidence.line_from <= mention.line_to
+                    and mention.line_from <= evidence.line_to for mention in references
+                ):
                     raise ValueError("Свидетельство должно находиться в другом документе и иметь отдельную цитату.")
                 if item.verdict != "insufficient_evidence" and source.day and witness.day and witness.day > source.day:
                     if not ref.effective_on or ref.effective_on > source.day or not witness_matches_day(evidence.quote, ref.effective_on):
@@ -264,7 +279,8 @@ def build_claim_board_agent() -> Agent[HistoryInput, BoardClaimsDraft]:
 
     @agent.output_validator
     def verify(context: RunContext[HistoryInput], output: BoardClaimsDraft) -> BoardClaimsDraft:
-        if output.claims and not ground_board_claims(output, context.deps, strict=False).claims:
+        proposed = [item for item in output.claims if not is_current_action(item.assertion.strip())]
+        if proposed and not ground_board_claims(output, context.deps, strict=False).claims:
             raise ModelRetry("Формулировки должны дословно входить в указанные цитаты. Сверь номер источника и строки.")
         return output
 
