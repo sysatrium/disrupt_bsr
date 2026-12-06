@@ -324,7 +324,7 @@ function DemoResetPanel({ project, onReset }: { project: Project; onReset: (upda
     <div><h2 id="demo-reset-heading">Сброс демопроекта</h2><p>Заново загрузить начальный учебный комплект.</p></div>
     <button className="button secondary" onClick={() => { setProblem(''); setShow(true); }}>Сбросить демо</button>
     <Modal open={show} onOpen={(open) => { if (!pending) setShow(open); }} title="Сбросить демопроект?"
-      description={`В проекте «${project.title}» будут удалены загруженные файлы, результаты, команда и назначения. Начальные учебные материалы будут загружены заново.`}>
+      description={`В проекте «${project.title}» будут удалены загруженные файлы, результаты и назначения. Начальные учебные материалы и состав команды будут восстановлены.`}>
       {problem && <Alert>{problem}</Alert>}
       <div className="demo-reset-actions">
         <button className="button secondary" disabled={pending} onClick={() => setShow(false)}>Отмена</button>

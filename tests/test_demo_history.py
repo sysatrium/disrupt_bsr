@@ -26,6 +26,10 @@ def test_demo_import_is_isolated_and_repeats_are_idempotent():
         assert guest.post("/api/projects/demo", headers=key).json() == project
         assert len(guest.get("/api/projects").json()) == 2
         project_url = f"/api/projects/{project['id']}"
+        team = guest.get(f"{project_url}/team").json()
+        assert {member["name"] for member in team} == {"Вы (владелец)", "Ирина", "Олег", "Вера", "Марина", "Денис"}
+        assert [member["name"] for member in team if member["joined"]] == ["Вы (владелец)"]
+        assert guest.get(f"/api/projects/{own}/team").json() == []
         initial_documents = guest.get(f"{project_url}/documents").json()
         assert len(initial_documents) == 6
         assert all(item["kind"] not in {"transcript", "minutes_draft"} for item in initial_documents)
@@ -93,6 +97,7 @@ def test_reset_replaces_one_demo_generation_and_old_jobs_cannot_publish(monkeypa
         draft = guest.post(f"{url}/demo-materials/minutes_draft").json()
         review = guest.post(f"{url}/minutes", json={"transcript_id": transcript["id"], "draft_document_id": draft["id"]}).json()
         member = guest.post(f"{url}/team", json={"name": "Тестовый участник"}).json()
+        initial_team = guest.get(f"{url}/team").json()
         documents = guest.get(f"{url}/documents").json()
         other_documents = guest.get(f"/api/projects/{other['id']}/documents").json()
         history_before = guest.get(f"{url}/decisions").json()
@@ -117,7 +122,12 @@ def test_reset_replaces_one_demo_generation_and_old_jobs_cannot_publish(monkeypa
         assert {item["name"] for item in ready} == {item["name"] for item in documents if item["kind"] not in {"transcript", "minutes_draft"}}
         assert {item["id"] for item in ready}.isdisjoint(item["id"] for item in documents)
         assert guest.get(f"{url}/decisions").json() == {**history_before, "history": None, "from_previous_snapshot": False}
-        assert guest.get(f"{url}/team").json() == []
+        team = guest.get(f"{url}/team").json()
+        assert [(entry["name"], entry["joined"]) for entry in team] == [
+            (entry["name"], entry["joined"]) for entry in initial_team if entry["id"] != member["id"]
+        ]
+        assert {entry["id"] for entry in team}.isdisjoint(entry["id"] for entry in initial_team)
+        assert not any(entry["invited"] for entry in team)
         assert stranger.post("/api/team/accept", json={"token": member["token"]}).status_code == 404
         assert guest.get(f"{url}/minutes/{review['id']}").status_code == 404
         assert guest.get(f"{url}/documents/{transcript['id']}").status_code == 404

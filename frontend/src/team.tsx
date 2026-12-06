@@ -47,7 +47,7 @@ export function Team({ projectId }: { projectId: string }) {
 
   return <section className="meeting-review" aria-labelledby="team-heading">
     <div className="section-intro"><span className="tile-icon"><Users size={22} /></span><div>
-      <h2 id="team-heading">Команда проекта</h2><p>Добавьте участников и передайте каждому его ссылку на приглашение.</p>
+      <h2 id="team-heading">Команда проекта</h2><p>Пригласите участников, чтобы они видели назначения в разделе «Мои поручения».</p>
     </div></div>
     <form className="panel team-form" onSubmit={add}>
       <label htmlFor="member-name">Имя участника</label>
@@ -66,9 +66,9 @@ export function Team({ projectId }: { projectId: string }) {
       <p className="check-summary">Ссылка действует 7 дней. После подключения участник увидит назначения на странице «Мои поручения».</p>
     </div>}
     {!!members?.length && <ul className="panel team-list">{members.map((member) => <li key={member.id}>
-      <div><strong>{member.name}</strong><p>{member.joined ? 'Подключён' : 'Ожидает подключения'}</p></div>
+      <div><strong>{member.name}</strong><p>{member.joined ? 'Подключён' : member.invited ? 'Ожидает подключения' : 'Без приглашения'}</p></div>
       {!member.joined && <button className="button secondary" disabled={busy}
-        onClick={() => void saveInvitation(() => renewInvitation(projectId, member.id))}>Обновить ссылку</button>}
+        onClick={() => void saveInvitation(() => renewInvitation(projectId, member.id))}>{member.invited ? 'Обновить ссылку' : 'Пригласить'}</button>}
     </li>)}</ul>}
   </section>;
 }

@@ -95,6 +95,32 @@ def test_automatic_workflow_preserves_assignment_status_and_daily_check():
             assert scheduled_tasks(db, project_id, runs[0].snapshot, now).overdue_ids == [UUID(card['id'])]
 
 
+def test_demo_owner_can_assign_to_their_session_without_an_invitation():
+    with TestClient(app) as owner, TestClient(app) as participant:
+        owner.get('/api/projects').raise_for_status()
+        demo = owner.post('/api/projects/demo', headers={'Idempotency-Key': str(uuid4())})
+        demo.raise_for_status()
+        project = f"/api/projects/{demo.json()['id']}"
+        members = owner.get(f'{project}/team').json()
+        me = next(member for member in members if member['name'] == 'Вы (владелец)')
+        vera = next(member for member in members if member['name'] == 'Вера')
+        first = upload(owner, project, 'self.txt', 'note', 'Вера, собери сводку отклонений до 2 декабря 2026 года.', date(2026, 12, 1))
+        finish(owner.get(f'{project}/tasks').json()['run_id'], action_result([first]))
+        card = owner.get(f'{project}/tasks').json()['result']['actions'][0]
+        path = f"{project}/tasks/{card['id']}"
+        owner.patch(path, json={'member_id': me['id']}).raise_for_status()
+        assert [item['id'] for item in owner.get('/api/my-tasks').json()] == [card['id']]
+        participant.get('/api/projects').raise_for_status()
+        assert participant.get('/api/my-tasks').json() == []
+        invite = owner.post(f"{project}/team/{vera['id']}/invitation").json()
+        assert invite['invited'] and not invite['joined']
+        assert owner.post('/api/team/accept', json={'token': invite['token']}).status_code == 409
+        participant.post('/api/team/accept', json={'token': invite['token']}).raise_for_status()
+        owner.patch(path, json={'member_id': vera['id']}).raise_for_status()
+        assert owner.get('/api/my-tasks').json() == []
+        assert [item['id'] for item in participant.get('/api/my-tasks').json()] == [card['id']]
+
+
 def verdict_result(sources, verdict, *, mentions=(), witnesses=()):
     return ground_board_claims(BoardClaimsDraft.model_validate({'claims': [{
         'source': 1, 'line_from': 1, 'line_to': 1, 'assertion': sources[0].content,

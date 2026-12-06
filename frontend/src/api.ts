@@ -116,6 +116,7 @@ export interface Member {
   id: string;
   name: string;
   joined: boolean;
+  invited: boolean;
 }
 
 export interface Invitation extends Member {

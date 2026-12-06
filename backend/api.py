@@ -162,6 +162,9 @@ def seed_demo(db: Session, project: Project, package: DemoPackage) -> None:
             db, project, uuid5(project.id, entry.path), PurePosixPath(entry.path).name,
             entry.content, entry.kind, entry.meeting_date or source_date(entry.content),
         )
+    if package.owner_name:
+        db.add(TeamMember(project_id=project.id, name=package.owner_name, guest_id=project.owner_id))
+    db.add_all(TeamMember(project_id=project.id, name=name) for name in package.participants)
     if includes_history:
         queue_history(db, project)
     queue_upload_boards(db, project, "note")
@@ -329,7 +332,8 @@ def update_task(project_id: UUID, task_id: UUID, body: TaskUpdate, db: Database,
 
 
 def team_view(member: TeamMember) -> TeamMemberView:
-    return TeamMemberView(id=member.id, name=member.name, joined=member.guest_id is not None)
+    invited = bool(member.invitation_hash and member.invitation_expires_at and member.invitation_expires_at > datetime.now(UTC))
+    return TeamMemberView(id=member.id, name=member.name, joined=member.guest_id is not None, invited=invited)
 
 
 def invite_member(member: TeamMember) -> InvitationView:

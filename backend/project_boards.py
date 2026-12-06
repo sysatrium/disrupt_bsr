@@ -29,6 +29,7 @@ class TeamMemberView(BaseModel):
     id: UUID
     name: str
     joined: bool
+    invited: bool = False
 
 
 class InvitationView(TeamMemberView):
