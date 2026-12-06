@@ -1,11 +1,12 @@
 import * as Dialog from '@radix-ui/react-dialog';
-import { ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUpRight, AudioLines, Check, ChevronRight, CircleAlert, ClipboardCheck, ClipboardList, FileText, Folder, FolderOpen, History, Layers3, ListRestart, LoaderCircle, Plus, ScanText, Sparkles, Upload, X } from 'lucide-react';
+import { ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUpRight, AudioLines, Check, ChevronRight, CircleAlert, ClipboardCheck, ClipboardList, FileText, Folder, FolderOpen, History, Layers3, ListRestart, LoaderCircle, Plus, ScanText, ShieldCheck, Sparkles, Upload, X } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { addDemoMaterial, createProject, getProjects, getSource, getSources, startDemo, uploadSource } from './api';
 import type { Finding, Project, Source, SourceDetail, SourceKind, Status } from './api';
 import { Decisions } from './decisions';
 import { Minutes, Repeats } from './meeting-review';
+import { Claims, Tasks } from './project-checks';
 
 const STATUS_TEXT: Record<Status, string> = {
   queued: 'В очереди', running: 'Анализируется', complete: 'Готово', failed: 'Ошибка',
@@ -54,6 +55,8 @@ const WORKSPACE_TABS = [
   { section: 'decisions', label: 'Решения', icon: History },
   { section: 'repeats', label: 'Повторы', icon: ListRestart },
   { section: 'minutes', label: 'Протокол', icon: ClipboardCheck },
+  { section: 'tasks', label: 'Поручения', icon: ClipboardList },
+  { section: 'claims', label: 'Утверждения', icon: ShieldCheck },
 ] as const;
 type WorkspaceSection = (typeof WORKSPACE_TABS)[number]['section'];
 
@@ -238,7 +241,9 @@ function UploadForm({ projectId, onUploaded }: { projectId: string; onUploaded: 
       setError(`Файл ${extension} должен быть не больше ${format.label}.`);
       return;
     }
-    if (!selection || kind === defaultSourceKind(selection.file.name)) setKind(defaultSourceKind(file.name));
+    if (!selection || kind === defaultSourceKind(selection.file.name) || (kind === 'task_register' && extension !== '.csv')) {
+      setKind(defaultSourceKind(file.name));
+    }
     setSelection({ file, key: crypto.randomUUID() });
   }
 
@@ -264,7 +269,7 @@ function UploadForm({ projectId, onUploaded }: { projectId: string; onUploaded: 
       <div>
         <label htmlFor={`${fieldId}-kind`}>Тип источника</label>
         <select id={`${fieldId}-kind`} value={kind} onChange={(event) => { setKind(event.target.value as SourceKind); setSelection({ ...selection, key: crypto.randomUUID() }); }} disabled={sending}>
-          {(Object.keys(SOURCE_KINDS) as SourceKind[]).filter((value) => value !== 'task_register').map((value) => <option key={value} value={value}>{SOURCE_KINDS[value]}</option>)}
+          {(Object.keys(SOURCE_KINDS) as SourceKind[]).filter((value) => value !== 'task_register' || sourceExtension(selection.file.name) === '.csv').map((value) => <option key={value} value={value}>{SOURCE_KINDS[value]}</option>)}
         </select>
       </div>
       <div>
@@ -353,6 +358,8 @@ function Workspace({ project, sourceId, section, reviewId, openSource, openSecti
     {section === 'repeats' && sources && <Repeats projectId={project.id} sourceCount={sources.filter((item) => ['note', 'minutes', 'transcript'].includes(item.kind)).length} onSource={openSource} />}
     {section === 'minutes' && sources && <Minutes projectId={project.id} sources={sources} reviewId={reviewId}
       openReview={(item) => openSection('minutes', item)} onSource={openSource} />}
+    {section === 'tasks' && sources && <Tasks projectId={project.id} sources={sources} onSource={openSource} />}
+    {section === 'claims' && sources && <Claims projectId={project.id} sources={sources} onSource={openSource} />}
     {section !== 'decisions' && !problem && !sources && <div className="loading" role="status"><LoaderCircle className="spin" size={20} />Загружаем источники…</div>}
     {showingSources && sources && sources.length === 0 && !sourceId && <section className="first-upload"><div className="section-intro"><span className="tile-icon"><ScanText size={21} /></span><div><h2>Добавьте первый источник</h2><p>Например, текст встречи, протокол или рабочую заметку.</p></div></div><UploadForm projectId={project.id} onUploaded={uploaded} /></section>}
     {showingSources && sources && (sources.length > 0 || sourceId) && <div className="workspace-grid">
@@ -420,6 +427,7 @@ function SourcePanel({ projectId, sourceId }: { projectId: string; sourceId: str
   if (!source) return <div className="panel loading" role="status"><LoaderCircle className="spin" size={20} />Открываем источник…</div>;
   const isPending = source.status === 'queued' || source.status === 'running';
   const extracted = ['.docx', '.pptx', '.xls'].includes(sourceExtension(source.name));
+  const taskMarks = source.task_marks ?? [];
   return <section className="panel" aria-label="Источник и анализ">
     <div className="panel-header"><div className="panel-heading"><span className="tile-icon"><FileText size={20} /></span><div><h2>{source.name}</h2><p>Загружен {dateLabel(source.created_at)}</p></div></div><Chip status={source.status} /></div>
     <div className="view-switch" aria-label="Раздел источника">
@@ -431,7 +439,19 @@ function SourcePanel({ projectId, sourceId }: { projectId: string; sourceId: str
       <div className="source-lines" tabIndex={0} aria-label="Текст источника">{source.content.split('\n').map((line, index) => {
         const number = index + 1;
         const highlighted = evidence && number >= evidence.line_from && number <= evidence.line_to;
-        return <div key={number} id={`L${number}`} ref={number === evidence?.line_from ? activeLine : undefined} className={highlighted ? 'highlighted' : ''}><span aria-hidden="true">{number}</span><p>{line || '\u00a0'}</p></div>;
+        const marked = taskMarks.some((mark) => number >= mark.line_from && number <= mark.line_to);
+        const starts = taskMarks.filter((mark) => mark.line_from === number);
+        return <div key={number} id={`L${number}`} ref={number === evidence?.line_from ? activeLine : undefined}
+          className={[highlighted ? 'highlighted' : '', marked ? 'task-marked' : ''].filter(Boolean).join(' ')}>
+          <span aria-hidden="true">{number}</span>
+          <div className="source-line-text">
+            <p>{line || '\u00a0'}</p>
+            {starts.length > 0 && <div className="source-task-marks">{starts.map((mark) =>
+              <a key={`${mark.action_id}-${mark.line_to}`} className="source-task-mark" aria-label={`Поручение: ${mark.title}`}
+                href={`/projects/${projectId}/tasks#task-${mark.action_id}`}>Поручение <ArrowUpRight size={12} /></a>
+            )}</div>}
+          </div>
+        </div>;
       })}</div>
     </div> : <div className="analysis" aria-live="polite">
       {isPending && <div className="analysis-message" role="status"><LoaderCircle className="spin" size={25} /><div><h3>{source.status === 'queued' ? 'Источник в очереди' : 'Агент проверяет источник'}</h3><p>Статус обновится автоматически. Можно перейти в другой проект и вернуться позже.</p></div></div>}

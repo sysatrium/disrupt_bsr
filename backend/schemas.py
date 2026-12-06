@@ -53,6 +53,13 @@ class DocumentView(BaseModel):
     meeting_date: calendar_date | None = None
 
 
+class TaskMark(BaseModel):
+    action_id: UUID
+    title: str
+    line_from: int
+    line_to: int
+
+
 class DocumentDetail(DocumentView):
     content: str
     run_id: UUID
@@ -60,6 +67,7 @@ class DocumentDetail(DocumentView):
     failure: str | None
     result: AnalysisResult | None
     finished_at: datetime | None
+    task_marks: list[TaskMark] = Field(default_factory=list)
 
 
 class DecisionEvidence(BaseModel):

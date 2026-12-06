@@ -41,10 +41,22 @@ def snapshot_ids(db: Session, project_id: UUID, kinds: set[str]) -> list[str]:
     )]
 
 
-def snapshot_jobs(project: Project, step: str):
-    return select(AnalysisJob).where(
+def snapshot_jobs(project: Project, step: str, subject: UUID | None = None):
+    jobs = select(AnalysisJob).where(
         AnalysisJob.project_id == project.id, AnalysisJob.step == step,
-    ).order_by(AnalysisJob.history_version.desc())
+    )
+    if subject is not None:
+        jobs = jobs.where(AnalysisJob.snapshot[0].astext == str(subject))
+    return jobs.order_by(AnalysisJob.history_version.desc())
+
+
+def snapshot_results(db: Session, project: Project, step: str, subject: UUID | None = None):
+    jobs = snapshot_jobs(project, step, subject)
+    latest = db.scalar(jobs.limit(1))
+    if latest is None:
+        return None, None
+    ready = latest if latest.status == "complete" else db.scalar(jobs.where(AnalysisJob.status == "complete").limit(1))
+    return latest, ready
 
 
 def queue_history(db: Session, project: Project) -> None:
@@ -58,11 +70,9 @@ def queue_history(db: Session, project: Project) -> None:
 
 
 def history_view(db: Session, project: Project) -> DecisionHistoryView:
-    jobs = snapshot_jobs(project, "history")
-    latest = db.scalar(jobs.limit(1))
+    latest, published = snapshot_results(db, project, "history")
     if not latest:
         return DecisionHistoryView(status="idle")
-    published = latest if latest.status == "complete" else db.scalar(jobs.where(AnalysisJob.status == "complete").limit(1))
     return DecisionHistoryView(
         status=latest.status,
         history=published.result if published else None,
