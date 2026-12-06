@@ -157,3 +157,10 @@ sudo -n python3 -B stage_tls_certificate.py meetings.lumaraapp.ru \
 | --- | --- |
 | API и worker | `sha256:ab852aa7af8b515cdf2d5d37d1a73ae37ddfc81b28a95164d5fbe8a83d309deb` |
 | Web | `sha256:c28740ff98d778cbcd7149dc4666b33c2a81fef65720edda7b0f0a72487c878a` |
+
+Сборка `ab5e9d2` добавила команду учебного проекта. Миграция `0007_demo_team` дополнила существующие демокопии без сброса. Резервная копия базы и прежняя конфигурация сохранены в `backups/before-s5-team.1NxsRvAz`. После обновления проверены HTTPS, обе квоты со значением `0` и идентификаторы контейнеров соседних сервисов.
+
+| Сервис | Digest сборки с демокомандой |
+| --- | --- |
+| API и worker | `sha256:e0d1fcfd2159acd68402101034be2ddc3c655b301f7d4ae15b9b88f472fa2afa` |
+| Web | `sha256:84a89c528e8cf618fae48c8eabe8f23e2857afd79540a4d79c94fdf783aa4fc5` |
