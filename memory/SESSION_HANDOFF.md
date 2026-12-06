@@ -3,7 +3,7 @@
 ## Срез
 
 - 6 декабря 2026 года. S0–S8 приняты. [PR №9](https://github.com/sysatrium/disrupt_bsr/pull/9) влит в `main` (`cbfe1d0`). Активная ветка `codex/s9-minutes-delivery`. [Сверка пяти кейсов](../docs/RELEASE_REVIEW.md#повторная-проверка-s6)
-- На публичном демо API, worker и web используют `22137cc` из [PR №10](https://github.com/sysatrium/disrupt_bsr/pull/10), миграция `0011_minutes_delivery`. [Версии и резервная копия](../infrastructure/PRODUCTION.md#демоверсия-s9)
+- На публичном демо API и worker используют `22137cc`, web — `b9b1d15` из [PR №10](https://github.com/sysatrium/disrupt_bsr/pull/10). Миграция `0011_minutes_delivery`. [Версии и резервная копия](../infrastructure/PRODUCTION.md#демоверсия-s9)
 
 ## Выполнено
 
