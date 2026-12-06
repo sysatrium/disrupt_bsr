@@ -150,3 +150,10 @@ sudo -n python3 -B stage_tls_certificate.py meetings.lumaraapp.ru \
 | --- | --- | --- |
 | API и worker | `4a9bbaa` | `sha256:045d0670892abab4223da68dfa67c7a34b5e9bd706ea1830fb45332718bd0831` |
 | Web | `2242f29` | `sha256:8d5009328b5850ade3a1922655284fa25db3037a5fe6caebf81fe2ba926784ae` |
+
+Для сброса демокопий 6 декабря опубликована сборка `c6360c3` и применена миграция `0006_demo_reset`. Архив PostgreSQL с проверенным оглавлением и прежняя конфигурация сохранены в `backups/before-s5-reset.yUSN3Rlj`. Публичный сценарий сброса пройден. Идентификаторы контейнеров соседних сервисов сверены до и после обновления.
+
+| Сервис | Digest сборки со сбросом |
+| --- | --- |
+| API и worker | `sha256:ab852aa7af8b515cdf2d5d37d1a73ae37ddfc81b28a95164d5fbe8a83d309deb` |
+| Web | `sha256:c28740ff98d778cbcd7149dc4666b33c2a81fef65720edda7b0f0a72487c878a` |
