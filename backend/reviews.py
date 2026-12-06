@@ -1,11 +1,11 @@
 from uuid import UUID
 
 from fastapi import HTTPException
-from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy import and_, func, select
+from sqlalchemy.orm import Session, aliased
 
 from .db import AnalysisJob, Document, MinutesAction, MinutesReview
-from .minutes import MinutesActionView, MinutesChecked, MinutesStep, MinutesSummary, MinutesView, MinutesVote
+from .minutes import MinutesActionView, MinutesChecked, MinutesListItem, MinutesListStatus, MinutesStep, MinutesSummary, MinutesView, MinutesVote
 
 
 def review_summary(review: MinutesReview) -> MinutesSummary:
@@ -13,6 +13,44 @@ def review_summary(review: MinutesReview) -> MinutesSummary:
         id=review.id, transcript_id=review.transcript_id, draft_document_id=review.draft_document_id,
         created_at=review.created_at,
     )
+
+
+def minutes_list_status(finalized: bool, check: str, generation: str | None, lines: int | None,
+                        changes: int | None, votes: int) -> MinutesListStatus:
+    if finalized:
+        return "approved"
+    if check == "failed" or generation == "failed":
+        return "failed"
+    if check != "complete":
+        return "processing"
+    if not lines:
+        return "empty"
+    return "ready" if (changes or 0) == votes else "review"
+
+
+def list_review_summaries(db: Session, project_id: UUID) -> list[MinutesListItem]:
+    transcript = aliased(Document)
+    draft = aliased(Document)
+    checker = aliased(AnalysisJob)
+    generator = aliased(AnalysisJob)
+    votes = select(func.count()).where(MinutesAction.review_id == MinutesReview.id).scalar_subquery()
+    rows = db.execute(select(
+        MinutesReview.id, MinutesReview.transcript_id, MinutesReview.draft_document_id, MinutesReview.created_at,
+        MinutesReview.finalized_at, func.coalesce(transcript.meeting_date, draft.meeting_date).label("meeting_date"),
+        checker.status.label("check_status"), generator.status.label("generation_status"),
+        func.jsonb_array_length(MinutesReview.draft).label("lines"),
+        func.jsonb_array_length(checker.result["changes"]).label("changes"), votes.label("votes"),
+    ).join(transcript, transcript.id == MinutesReview.transcript_id)
+      .outerjoin(draft, draft.id == MinutesReview.draft_document_id)
+      .join(checker, and_(checker.review_id == MinutesReview.id, checker.step == "minutes_check"))
+      .outerjoin(generator, and_(generator.review_id == MinutesReview.id, generator.step == "minutes_generate"))
+      .where(MinutesReview.project_id == project_id).order_by(MinutesReview.created_at.desc(), MinutesReview.id))
+    return [MinutesListItem(
+        id=row.id, transcript_id=row.transcript_id, draft_document_id=row.draft_document_id, created_at=row.created_at,
+        meeting_date=row.meeting_date, status=minutes_list_status(
+            row.finalized_at is not None, row.check_status, row.generation_status, row.lines, row.changes, row.votes,
+        ),
+    ) for row in rows]
 
 
 def review_jobs(db: Session, review_id: UUID) -> dict[str, AnalysisJob]:

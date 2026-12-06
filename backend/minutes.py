@@ -1,6 +1,6 @@
 import json
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from typing import Literal
 from uuid import UUID
 
@@ -97,6 +97,14 @@ class MinutesSummary(BaseModel):
     transcript_id: UUID
     draft_document_id: UUID | None
     created_at: datetime
+
+
+MinutesListStatus = Literal["processing", "review", "ready", "approved", "empty", "failed"]
+
+
+class MinutesListItem(MinutesSummary):
+    meeting_date: date | None
+    status: MinutesListStatus
 
 
 class MinutesView(MinutesSummary):

@@ -84,10 +84,14 @@ def build_publication(db: Session, review: MinutesReview) -> PublishedMinutes:
     transcript = db.get(Document, review.transcript_id)
     if transcript is None:
         raise HTTPException(404, "Расшифровка удалена.")
+    meeting_date = transcript.meeting_date
+    if meeting_date is None and review.draft_document_id:
+        draft = db.get(Document, review.draft_document_id)
+        meeting_date = draft.meeting_date if draft else None
     view = review_view(db, review)
     citations = published_citations(db, review, view)
     return PublishedMinutes(
-        finalized_at=finalized_at, meeting_date=transcript.meeting_date, version=review.version,
+        finalized_at=finalized_at, meeting_date=meeting_date, version=review.version,
         lines=[PublishedLine(
             number=number, text=line,
             citation=PublishedCitation.model_validate(evidence.model_dump()) if (evidence := citations.get(number)) else None,

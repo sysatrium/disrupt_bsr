@@ -19,6 +19,17 @@ function protocolText(minutes: PublishedMinutes) {
   return `${heading.join(' · ')}\n\n${sections.join('\n\n')}\n`;
 }
 
+export async function copyPublishedMinutes(load: () => Promise<PublishedMinutes>) {
+  const clipboard = navigator.clipboard;
+  if (!clipboard) throw new Error('Буфер обмена недоступен.');
+  if (typeof ClipboardItem === 'function' && clipboard.write) {
+    const text = load().then((minutes) => new Blob([protocolText(minutes)], { type: 'text/plain' }));
+    await clipboard.write([new ClipboardItem({ 'text/plain': text })]);
+    return;
+  }
+  await clipboard.writeText(protocolText(await load()));
+}
+
 function downloadProtocol(minutes: PublishedMinutes) {
   const url = URL.createObjectURL(new Blob([protocolText(minutes)], { type: 'text/plain;charset=utf-8' }));
   const link = document.createElement('a');

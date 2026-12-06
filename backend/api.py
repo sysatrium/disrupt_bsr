@@ -19,7 +19,7 @@ from .claim_checks import ClaimsView
 from .db import AnalysisJob, Document, GuestSession, MinutesReview, MinutesShare, Project, ProjectClaim, ProjectQuestion, ProjectTask, ResetAnalysisUsage, SessionFactory, TeamMember
 from .documents import SourceError, extract_text, source_extension, upload_limit
 from .history import CLAIM_SOURCES, HISTORY_KINDS, REPEAT_KINDS, first_source_upload, history_view, queue_history, snapshot_ids, snapshot_jobs, snapshot_results, source_date, source_upload_times
-from .minutes import MinutesBatch, MinutesCreate, MinutesSummary, MinutesView, MinutesVote
+from .minutes import MinutesBatch, MinutesCreate, MinutesListItem, MinutesSummary, MinutesView, MinutesVote
 from .minutes_delivery import MinutesDelivery, MinutesFinalize, MinutesShareToken, PublishedMinutes, build_publication, finalize_minutes, require_finalized
 from .project_boards import (
     TASK_SOURCES, AssignedTask, ClaimBoardView, InvitationAccept, InvitationView, ProjectRun, TaskUpdate, TeamMemberCreate,
@@ -28,7 +28,7 @@ from .project_boards import (
 )
 from .questions import Answer, Question, QuestionConfirm, QuestionTaskCreate, QuestionsView, question_rows, questions_view
 from .repeats import RepeatView
-from .reviews import apply_change, draft_input, find_review, review_jobs, review_summary, review_view
+from .reviews import apply_change, draft_input, find_review, list_review_summaries, review_jobs, review_summary, review_view
 from .schemas import AnalysisResult, DecisionHistoryView, DemoReset, DocumentDetail, DocumentView, ProjectCreate, ProjectView, SourceKind, TaskMark
 from .source_lifecycle import SourceDeletion, delete_project_source
 from .task_checks import TASK_RESULT_VERSION, MatchedAction, TaskResult, TasksView, evaluate_tasks, mark_task_mentions
@@ -580,12 +580,10 @@ def start_claims(project_id: UUID, transcript_id: UUID, db: Database, guest: Gue
     return claims_view(db, project, transcript_id)
 
 
-@app.get("/api/projects/{project_id}/minutes", response_model=list[MinutesSummary])
+@app.get("/api/projects/{project_id}/minutes", response_model=list[MinutesListItem])
 def list_minutes(project_id: UUID, db: Database, guest: Guest):
     owned_project(db, guest, project_id)
-    return [review_summary(review) for review in db.scalars(select(MinutesReview).where(
-        MinutesReview.project_id == project_id,
-    ).order_by(MinutesReview.created_at.desc(), MinutesReview.id))]
+    return list_review_summaries(db, project_id)
 
 
 def prepare_minutes(db: Session, project: Project, body: MinutesCreate) -> MinutesReview:

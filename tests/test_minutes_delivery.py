@@ -15,8 +15,11 @@ def workspace(client):
     return f"/api/projects/{result.json()['id']}"
 
 
-def upload(client, project, name, kind, body):
-    result = client.post(f'{project}/documents', params={'name': name, 'kind': kind, 'meeting_date': '2026-10-15'},
+def upload(client, project, name, kind, body, meeting_date='2026-10-15'):
+    params = {'name': name, 'kind': kind}
+    if meeting_date:
+        params['meeting_date'] = meeting_date
+    result = client.post(f'{project}/documents', params=params,
                          headers={'Idempotency-Key': str(uuid4())}, content=body.encode())
     result.raise_for_status()
     return result.json()['id']
@@ -46,6 +49,8 @@ def test_frozen_minutes_are_read_only_and_link_can_be_rotated_and_revoked():
                                    for index, line in enumerate(text.splitlines(), 1)]
         started = owner.post(f'{project}/minutes', json={'transcript_id': transcript}).json()
         review = f"{project}/minutes/{started['id']}"
+        registry = f'{project}/minutes'
+        assert owner.get(registry).json()[0]['status'] == 'processing'
         assert owner.post(f'{review}/share').status_code == 409
         assert owner.get(f'{review}/delivery').status_code == 409
         assert owner.post(f'{review}/finalize', json={'version': 1}).status_code == 409
@@ -57,11 +62,16 @@ def test_frozen_minutes_are_read_only_and_link_can_be_rotated_and_revoked():
             MinutesChange(target_line=None, original=None, replacement='Вера отправит отчёт.', kind='action',
                           reason='Поручение пропущено.', evidence=action_quote),
         ]))
+        assert owner.get(registry).json()[0]['status'] == 'review'
         assert owner.post(f'{review}/finalize', json={'version': 1}).status_code == 409
         assert owner.post(f'{review}/changes/0', json={'decision': 'accepted', 'version': 1}).status_code == 200
+        assert owner.get(registry).json()[0]['status'] == 'ready'
         assert owner.post(f'{review}/finalize', json={'version': 1}).status_code == 409
         final = owner.post(f'{review}/finalize', json={'version': 2}).json()
         assert final['finalized_at']
+        row, = owner.get(registry).json()
+        assert row['status'] == 'approved' and row['meeting_date'] == '2026-10-15'
+        assert other.get(registry).status_code == 404
         assert owner.post(f'{review}/finalize', json={'version': 2}).json() == final
         assert owner.post(f'{review}/changes/0', json={'decision': 'rejected', 'version': 2}).status_code == 409
 
@@ -102,11 +112,12 @@ def test_uploaded_draft_keeps_only_accepted_citations_and_deletion_revokes_acces
     with TestClient(app) as owner, TestClient(app) as recipient:
         project = workspace(owner)
         source_text = 'Согласовали Тулу.\nВера, отправь отчёт.'
-        source = upload(owner, project, 'источник.txt', 'transcript', source_text)
+        source = upload(owner, project, 'источник.txt', 'transcript', source_text, meeting_date=None)
         draft = upload(owner, project, 'черновик.txt', 'minutes_draft', 'Согласовали Москву.\nОтчёт отправит Лена.')
         review_body = {'transcript_id': source, 'draft_document_id': draft}
         started = owner.post(f'{project}/minutes', json=review_body).json()
         review = f"{project}/minutes/{started['id']}"
+        assert owner.get(f'{project}/minutes').json()[0]['meeting_date'] == '2026-10-15'
         proposals = [
             MinutesChange(target_line=number, original=original, replacement=replacement, kind='other',
                           reason='Уточнение по расшифровке.', evidence=DecisionEvidence(
@@ -121,7 +132,9 @@ def test_uploaded_draft_keeps_only_accepted_citations_and_deletion_revokes_acces
         owner.post(f'{review}/changes/1', json={'decision': 'accepted', 'version': 1}).raise_for_status()
         owner.post(f'{review}/finalize', json={'version': 2}).raise_for_status()
         token = owner.post(f'{review}/share').json()['token']
-        lines = public_view(recipient, token).json()['lines']
+        published = public_view(recipient, token).json()
+        assert published['meeting_date'] == '2026-10-15'
+        lines = published['lines']
         assert lines[0] == {'number': 1, 'text': 'Согласовали Москву.', 'citation': None}
         assert lines[1]['citation']['quote'] == 'Вера, отправь отчёт.'
         assert owner.delete(f'{project}/documents/{draft}').status_code == 202

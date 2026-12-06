@@ -220,6 +220,11 @@ export interface MinutesSummary {
   created_at: string;
 }
 
+export interface MinutesListItem extends MinutesSummary {
+  meeting_date: string | null;
+  status: 'processing' | 'review' | 'ready' | 'approved' | 'empty' | 'failed';
+}
+
 export type MinutesDecision = 'accepted' | 'rejected';
 
 export interface MinutesView extends MinutesSummary {
@@ -389,7 +394,7 @@ export function startClaims(projectId: string, transcriptId: string) {
 }
 
 export function getMinutesReviews(projectId: string, signal?: AbortSignal) {
-  return request<MinutesSummary[]>(`/projects/${projectId}/minutes`, { signal });
+  return request<MinutesListItem[]>(`/projects/${projectId}/minutes`, { signal });
 }
 
 export function getMinutes(projectId: string, reviewId: string, signal?: AbortSignal) {

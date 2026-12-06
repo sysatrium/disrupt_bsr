@@ -2,9 +2,10 @@ import { Check, ClipboardCheck, ListRestart, LoaderCircle, Upload, X } from 'luc
 import { useEffect, useId, useState } from 'react';
 import type { FormEvent } from 'react';
 import { getMinutes, getMinutesReviews, getRepeats, startMinutesBatch, startRepeats, voteMinutes } from './api';
-import type { Evidence, MinutesDecision, MinutesSummary, MinutesView, RepeatView, Source } from './api';
+import type { Evidence, MinutesDecision, MinutesListItem, MinutesSummary, MinutesView, RepeatView, Source } from './api';
 import { EvidenceLink } from './decisions';
 import { MinutesDeliveryPanel } from './minutes-delivery';
+import { MinutesTable } from './minutes-table';
 
 type SourceNavigation = (id: string, fragment: string) => void;
 const meetingDate = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
@@ -162,7 +163,7 @@ export function Minutes({ projectId, sources, reviewId, creationVersion, openRev
   projectId: string; sources: Source[]; reviewId?: string; creationVersion: number;
   openReview: (id?: string) => void; onSource: SourceNavigation;
 }) {
-  const [summaries, setSummaries] = useState<MinutesSummary[]>([]);
+  const [summaries, setSummaries] = useState<MinutesListItem[] | null>(null);
   const [view, setView] = useState<MinutesView | null>(null);
   const [voting, setVoting] = useState(false);
   const [problem, setProblem] = useState('');
@@ -171,10 +172,17 @@ export function Minutes({ projectId, sources, reviewId, creationVersion, openRev
 
   useEffect(() => {
     const controller = new AbortController();
-    getMinutesReviews(projectId, controller.signal).then(setSummaries).catch((error) => {
-      if (!controller.signal.aborted) setProblem(errorText(error));
-    });
-    return () => controller.abort();
+    let timer: ReturnType<typeof setTimeout>;
+    async function read() {
+      try {
+        const rows = await getMinutesReviews(projectId, controller.signal);
+        if (controller.signal.aborted) return;
+        setSummaries(rows);
+        if (rows.some((item) => item.status === 'processing')) timer = setTimeout(read, 2000);
+      } catch (error) { if (!controller.signal.aborted) setProblem(errorText(error)); }
+    }
+    void read();
+    return () => { controller.abort(); clearTimeout(timer); };
   }, [projectId, creationVersion, refresh]);
 
   useEffect(() => {
@@ -198,29 +206,24 @@ export function Minutes({ projectId, sources, reviewId, creationVersion, openRev
     if (!active || voting) return;
     setVoting(true);
     setProblem('');
-    try { setView(await voteMinutes(projectId, active.id, index, decision, active.version)); }
+    try {
+      const saved = await voteMinutes(projectId, active.id, index, decision, active.version);
+      setView(saved);
+      if (saved.changes.length === saved.actions.length) setRefresh((stamp) => stamp + 1);
+    }
     catch (error) {
       setProblem(errorText(error));
       setRefresh((stamp) => stamp + 1);
     } finally { setVoting(false); }
   }
 
-  function sourceName(id: string) {
-    return sources.find((source) => source.id === id)?.name ?? 'Загруженный источник';
-  }
-
   return <section className="meeting-review" aria-labelledby="minutes-heading">
     <div className="review-heading"><div className="section-intro"><span className="tile-icon"><ClipboardCheck size={22} /></span><div><h2 id="minutes-heading">Протокол встречи</h2><p>Создайте черновик и сверьте его с расшифровкой.</p></div></div></div>
-    {summaries.length > 0 && <div className="review-picker">
-      <label htmlFor="minutes-review">Разборы протоколов</label>
-      <select id="minutes-review" value={reviewId ?? ''} onChange={(event) => { setProblem(''); openReview(event.target.value || undefined); }}>
-        <option value="">Выберите протокол</option>
-        {summaries.map((item) => <option key={item.id} value={item.id}>{sourceName(item.transcript_id)} · {item.draft_document_id ? sourceName(item.draft_document_id) : 'сгенерированный черновик'} · {datesAndTimes.format(new Date(item.created_at))}</option>)}
-      </select>
-    </div>}
+    {!!summaries?.length && <MinutesTable projectId={projectId} rows={summaries} sources={sources} reviewId={reviewId}
+      openReview={(id) => { setProblem(''); openReview(id); }} />}
     {problem && <div className="alert" role="alert">{problem}</div>}
-    {!active && reviewId && !problem && <div className="decision-notice" role="status"><LoaderCircle className="spin" size={18} />Загружаем разбор…</div>}
-    {!reviewId && !summaries.length && <div className="panel decision-empty">Нажмите «Новый протокол», чтобы выбрать расшифровки проекта.</div>}
+    {(!summaries || (reviewId && !active)) && !problem && <div className="decision-notice" role="status"><LoaderCircle className="spin" size={18} />Загружаем протоколы…</div>}
+    {!reviewId && summaries?.length === 0 && <div className="panel decision-empty">Нажмите «Новый протокол», чтобы выбрать расшифровки проекта.</div>}
     {active && <>
       <div className="review-steps" aria-label="Этапы разбора" aria-live="polite">
         <span>{active.generation ? `Генерация · ${STEP_STATUS[active.generation.status]}` : 'Загруженный черновик'}</span>
@@ -229,7 +232,10 @@ export function Minutes({ projectId, sources, reviewId, creationVersion, openRev
       {active.check.status === 'failed' && <div className="alert" role="alert">Сверка завершилась ошибкой. Откройте «Новый протокол» и выберите те же материалы.</div>}
       {active.check.status === 'skipped' && <div className="alert" role="alert">Генерация завершилась ошибкой. Откройте «Новый протокол» и выберите ту же расшифровку.</div>}
       {active.check.status === 'complete' && active.draft?.some((line) => line.trim()) && <MinutesDeliveryPanel
-        key={active.id} projectId={projectId} review={active} voting={voting} onApproval={setView}
+        key={active.id} projectId={projectId} review={active} voting={voting} onApproval={(saved) => {
+          setView(saved);
+          setRefresh((stamp) => stamp + 1);
+        }}
       />}
       <div className="review-layout">
         <article className="panel review-draft"><h3>{active.finalized_at ? 'Согласованный протокол' : 'Черновик'} {active.version > 0 && <small>Версия {active.version}</small>}</h3>
