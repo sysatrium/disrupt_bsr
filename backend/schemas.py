@@ -21,6 +21,11 @@ class ProjectView(BaseModel):
     created_at: datetime
     demo_package: str | None = None
     demo_version: str | None = None
+    generation: int = 1
+
+
+class DemoReset(BaseModel):
+    generation: StrictInt = Field(ge=1)
 
 
 class FindingDraft(BaseModel):

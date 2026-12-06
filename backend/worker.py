@@ -11,7 +11,7 @@ from sqlalchemy import and_, delete, func, or_, select, update
 from . import config
 from .analysis import analyze, build_agent, recover_analysis
 from .claim_checks import BoardClaimsResult, ClaimsResult, analyze_claim_board, analyze_claims, build_claim_board_agent, build_claims_agent
-from .db import AnalysisJob, Document, GuestSession, MinutesReview, SessionFactory
+from .db import AnalysisJob, Document, GuestSession, MinutesReview, ResetAnalysisUsage, SessionFactory
 from .decisions import HistorySource, analyze_history, build_decision_agent
 from .minutes import MinutesChecked, MinutesGenerated, build_minutes_agents, check_minutes, generate_minutes
 from .project_boards import ScheduledTasksResult, queue_scheduled_tasks, scheduled_tasks, store_claims, store_tasks, task_rows
@@ -133,7 +133,9 @@ async def run_worker():
         loop_time = asyncio.get_running_loop().time()
         if next_cleanup <= loop_time:
             with SessionFactory.begin() as db:
-                db.execute(delete(GuestSession).where(GuestSession.expires_at <= datetime.now(UTC)))
+                now = datetime.now(UTC)
+                db.execute(delete(GuestSession).where(GuestSession.expires_at <= now))
+                db.execute(delete(ResetAnalysisUsage).where(ResetAnalysisUsage.created_at <= now - timedelta(hours=1)))
             next_cleanup = loop_time + 600
         if next_schedule <= loop_time:
             with SessionFactory.begin() as db:

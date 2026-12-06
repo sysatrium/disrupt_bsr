@@ -322,6 +322,12 @@ button svg, a svg { flex: none; }
 .team-list li + li { border-top: 1px solid var(--border); }
 .team-list p { color: var(--muted); font-size: 13px; }
 .assigned-card { margin-bottom: 12px; }
+.demo-reset-panel { margin-top: 16px; padding: 18px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+.demo-reset-panel h2 { font-size: 17px; }
+.demo-reset-panel p { color: var(--muted); font-size: 13px; }
+.demo-reset-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 9px; margin-top: 18px; }
+.button.danger { color: white; background: #a8263e; }
+.button.danger:not(:disabled):hover { background: #861d31; }
 @media (max-width: 480px) {
   .board-filters label { flex: 1 1 125px; }
   .team-form-row { align-items: stretch; flex-direction: column; }

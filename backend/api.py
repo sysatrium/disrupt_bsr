@@ -8,7 +8,7 @@ from uuid import UUID, uuid5
 from zoneinfo import ZoneInfo
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, insert, literal, select
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
@@ -16,7 +16,7 @@ from demo.load_package import DemoPackage, load_demo_package
 
 from . import config
 from .claim_checks import ClaimsView
-from .db import AnalysisJob, Document, GuestSession, MinutesReview, Project, ProjectTask, SessionFactory, TeamMember
+from .db import AnalysisJob, Document, GuestSession, MinutesReview, Project, ProjectClaim, ProjectTask, ResetAnalysisUsage, SessionFactory, TeamMember
 from .documents import SourceError, extract_text, source_extension, upload_limit
 from .history import HISTORY_KINDS, REPEAT_KINDS, history_view, queue_history, snapshot_ids, snapshot_jobs, snapshot_results, source_date
 from .minutes import MinutesCreate, MinutesSummary, MinutesView, MinutesVote
@@ -27,7 +27,7 @@ from .project_boards import (
 )
 from .repeats import RepeatView
 from .reviews import apply_change, draft_input, find_review, review_jobs, review_summary, review_view
-from .schemas import DecisionHistoryView, DocumentDetail, DocumentView, ProjectCreate, ProjectView, SourceKind
+from .schemas import DecisionHistoryView, DemoReset, DocumentDetail, DocumentView, ProjectCreate, ProjectView, SourceKind
 from .task_checks import TASK_RESULT_VERSION, MatchedAction, TaskResult, TasksView, evaluate_tasks, mark_task_mentions
 from .task_registry import read_registry
 
@@ -79,7 +79,7 @@ def owned_project(db: Session, owner: GuestSession, project_id: UUID) -> Project
 def project_view(project: Project) -> ProjectView:
     return ProjectView(
         id=project.id, title=project.title, created_at=project.created_at,
-        demo_package=project.demo_package, demo_version=project.demo_version,
+        demo_package=project.demo_package, demo_version=project.demo_version, generation=project.generation,
     )
 
 
@@ -152,6 +152,22 @@ def demo_package() -> DemoPackage:
     return load_demo_package()
 
 
+def seed_demo(db: Session, project: Project, package: DemoPackage) -> None:
+    includes_history = any(entry.kind in HISTORY_KINDS for entry in package.seed)
+    if len(package.seed) > config.MAX_DOCUMENTS_PER_PROJECT:
+        raise HTTPException(503, "Демокомплект превышает лимит источников в проекте.")
+    check_analysis_quota(db, project.owner_id, len(package.seed) + int(includes_history))
+    for entry in package.seed:
+        enqueue_document(
+            db, project, uuid5(project.id, entry.path), PurePosixPath(entry.path).name,
+            entry.content, entry.kind, entry.meeting_date or source_date(entry.content),
+        )
+    if includes_history:
+        queue_history(db, project)
+    queue_upload_boards(db, project, "note")
+    check_analysis_quota(db, project.owner_id, 0)
+
+
 @app.post("/api/projects/demo", response_model=ProjectView, status_code=201)
 def create_demo(db: Database, guest: Guest, request_key: Annotated[UUID, Header(alias="Idempotency-Key")]):
     db.execute(select(GuestSession.id).where(GuestSession.id == guest.id).with_for_update())
@@ -161,25 +177,44 @@ def create_demo(db: Database, guest: Guest, request_key: Annotated[UUID, Header(
     check_project_quota(db, guest)
     package = demo_package()
     db.execute(select(func.pg_advisory_xact_lock(3701692)))
-    includes_history = any(entry.kind in HISTORY_KINDS for entry in package.seed)
-    if len(package.seed) > config.MAX_DOCUMENTS_PER_PROJECT:
-        raise HTTPException(503, "Демокомплект превышает лимит источников в проекте.")
-    check_analysis_quota(db, guest.id, len(package.seed) + int(includes_history))
     project = Project(
         owner_id=guest.id, title=package.title, demo_package=package.package_id, demo_version=package.version,
         demo_request_key=request_key, timezone=package.timezone, stale_after_days=package.stale_after_days,
     )
     db.add(project)
     db.flush()
-    for entry in package.seed:
-        enqueue_document(
-            db, project, uuid5(project.id, entry.path), PurePosixPath(entry.path).name,
-            entry.content, entry.kind, entry.meeting_date or source_date(entry.content),
-        )
-    if includes_history:
-        queue_history(db, project)
-    queue_upload_boards(db, project, "note")
-    check_analysis_quota(db, guest.id, 0)
+    seed_demo(db, project, package)
+    db.commit()
+    return project_view(project)
+
+
+@app.post("/api/projects/{project_id}/demo-reset", response_model=ProjectView)
+def reset_demo(project_id: UUID, body: DemoReset, db: Database, guest: Guest):
+    db.execute(select(GuestSession.id).where(GuestSession.id == guest.id).with_for_update())
+    db.execute(select(func.pg_advisory_xact_lock(3701692)))
+    project = db.scalar(select(Project).where(Project.id == project_id, Project.owner_id == guest.id).with_for_update())
+    if not project or not project.demo_package:
+        raise HTTPException(404, "Демопроект не найден.")
+    package = demo_package()
+    if (project.demo_package, project.demo_version) != (package.package_id, package.version):
+        raise HTTPException(409, "Версия учебного комплекта больше недоступна.")
+    if project.generation == body.generation + 1:
+        return project_view(project)
+    if project.generation != body.generation:
+        raise HTTPException(409, "Демопроект уже обновлён. Перезагрузите страницу.")
+
+    # Keep accounting for recent analysis after its source data and results are deleted.
+    cutoff = datetime.now(UTC) - timedelta(hours=1)
+    usage = select(AnalysisJob.id, literal(project.owner_id), AnalysisJob.created_at).outerjoin(
+        Document, Document.id == AnalysisJob.document_id,
+    ).where(func.coalesce(AnalysisJob.project_id, Document.project_id) == project.id,
+            AnalysisJob.created_at > cutoff, AnalysisJob.step != "task_schedule")
+    db.execute(insert(ResetAnalysisUsage).from_select(["id", "owner_id", "created_at"], usage))
+    # New documents and jobs get fresh IDs so a worker holding old inputs cannot publish.
+    for table in (AnalysisJob, MinutesReview, ProjectTask, ProjectClaim, TeamMember, Document):
+        db.execute(delete(table).where(table.project_id == project.id))
+    project.generation += 1
+    seed_demo(db, project, package)
     db.commit()
     return project_view(project)
 
@@ -427,8 +462,8 @@ def read_claims(project_id: UUID, transcript_id: UUID, db: Database, guest: Gues
 @app.post("/api/projects/{project_id}/claims", response_model=ClaimsView, status_code=202)
 def start_claims(project_id: UUID, transcript_id: UUID, db: Database, guest: Guest):
     project = owned_project(db, guest, project_id)
-    draft_input(db, project.id, transcript_id, "transcript")
     db.execute(select(func.pg_advisory_xact_lock(3701692)))
+    draft_input(db, project.id, transcript_id, "transcript")
     snapshot = [str(transcript_id), *snapshot_ids(db, project.id, CLAIM_SOURCES)]
     queue_project_check(db, project, "claims", snapshot, transcript_id)
     return claims_view(db, project, transcript_id)
@@ -445,11 +480,11 @@ def list_minutes(project_id: UUID, db: Database, guest: Guest):
 @app.post("/api/projects/{project_id}/minutes", response_model=MinutesView, status_code=202)
 def start_minutes(project_id: UUID, body: MinutesCreate, db: Database, guest: Guest):
     project = owned_project(db, guest, project_id)
+    db.execute(select(func.pg_advisory_xact_lock(3701692)))
     transcript = draft_input(db, project.id, body.transcript_id, "transcript")
     draft = draft_input(db, project.id, body.draft_document_id, "minutes_draft") if body.draft_document_id else None
     if draft and draft.meeting_date and transcript.meeting_date and draft.meeting_date != transcript.meeting_date:
         raise HTTPException(422, "У расшифровки и черновика указаны разные даты встречи.")
-    db.execute(select(func.pg_advisory_xact_lock(3701692)))
     previous = db.scalar(select(MinutesReview).where(
         MinutesReview.project_id == project.id, MinutesReview.transcript_id == transcript.id,
         MinutesReview.draft_document_id == body.draft_document_id,
@@ -511,16 +546,18 @@ def check_analysis_quota(db: Session, owner: UUID, added: int) -> None:
     session_limit = config.HOURLY_ANALYSES_PER_SESSION
     if not (global_limit or session_limit):
         return
+    cutoff = datetime.now(UTC) - timedelta(hours=1)
     recent = select(func.count()).select_from(AnalysisJob).where(
-        AnalysisJob.created_at > datetime.now(UTC) - timedelta(hours=1), AnalysisJob.step != "task_schedule",
+        AnalysisJob.created_at > cutoff, AnalysisJob.step != "task_schedule",
     )
+    retired = select(func.count()).select_from(ResetAnalysisUsage).where(ResetAnalysisUsage.created_at > cutoff)
     owner_recent = recent.outerjoin(Document, Document.id == AnalysisJob.document_id).join(
         Project, Project.id == func.coalesce(AnalysisJob.project_id, Document.project_id),
     ).where(
         Project.owner_id == owner,
     )
-    global_full = global_limit and db.scalar(recent) + added > global_limit
-    session_full = session_limit and db.scalar(owner_recent) + added > session_limit
+    global_full = global_limit and db.scalar(recent) + db.scalar(retired) + added > global_limit
+    session_full = session_limit and db.scalar(owner_recent) + db.scalar(retired.where(ResetAnalysisUsage.owner_id == owner)) + added > session_limit
     if global_full or session_full:
         raise HTTPException(429, "Достигнут часовой лимит анализа. Попробуйте позже.")
 
@@ -542,6 +579,9 @@ def store_upload(
 ) -> DocumentView:
     # One lock covers quota checks and idempotent writes across concurrent API instances.
     db.execute(select(func.pg_advisory_xact_lock(3701692)))
+    generation = db.scalar(select(Project.generation).where(Project.id == project.id))
+    if generation != project.generation:
+        raise HTTPException(409, "Проект обновился во время загрузки. Откройте его заново.")
     existing = db.execute(select(Document, AnalysisJob).join(AnalysisJob).where(
         Document.project_id == project.id, Document.upload_key == upload_key,
     )).first()

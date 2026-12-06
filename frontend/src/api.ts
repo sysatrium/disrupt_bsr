@@ -4,6 +4,7 @@ export interface Project {
   created_at: string;
   demo_package: string | null;
   demo_version: string | null;
+  generation: number;
 }
 
 export type Status = 'queued' | 'running' | 'complete' | 'failed';
@@ -222,6 +223,12 @@ export function createProject(title: string) {
 
 export function startDemo(requestKey: string) {
   return request<Project>('/projects/demo', { method: 'POST', headers: { 'Idempotency-Key': requestKey } });
+}
+
+export function resetDemo(project: Project) {
+  return request<Project>(`/projects/${project.id}/demo-reset`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ generation: project.generation }),
+  });
 }
 
 export function addDemoMaterial(projectId: string, kind: 'transcript' | 'minutes_draft') {

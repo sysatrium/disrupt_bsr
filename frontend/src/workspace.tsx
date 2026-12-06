@@ -2,7 +2,7 @@ import * as Dialog from '@radix-ui/react-dialog';
 import { ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUpRight, AudioLines, Check, ChevronRight, CircleAlert, ClipboardCheck, ClipboardList, FileText, Folder, FolderOpen, History, Layers3, ListRestart, LoaderCircle, Plus, ScanText, Settings, ShieldCheck, Sparkles, Upload, X } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
-import { addDemoMaterial, createProject, getProjectRuns, getProjects, getSource, getSources, startDemo, uploadSource } from './api';
+import { addDemoMaterial, createProject, getProjectRuns, getProjects, getSource, getSources, resetDemo, startDemo, uploadSource } from './api';
 import type { Finding, Project, ProjectRun, Source, SourceDetail, SourceKind, Status } from './api';
 import { Decisions } from './decisions';
 import { Minutes, Repeats } from './meeting-review';
@@ -137,6 +137,7 @@ export function App() {
   const [creating, setCreating] = useState(false);
   const [creatingDemo, setCreatingDemo] = useState(false);
   const [demoProblem, setDemoProblem] = useState('');
+  const [resetProjectId, setResetProjectId] = useState('');
   const demoKey = useRef<string | null>(null);
   const project = projects?.find((item) => item.id === page.project);
 
@@ -156,11 +157,13 @@ export function App() {
 
   function navigate(projectId?: string, section?: WorkspaceSection, item?: string, fragment = '') {
     const target = routeTo(projectId, section, item, fragment);
+    setResetProjectId('');
     if (window.location.pathname + window.location.hash !== target) window.history.pushState(null, '', target);
     setPage(route());
   }
 
   function showMyTasks(replace = false) {
+    setResetProjectId('');
     if (replace) window.history.replaceState(null, '', '/my-tasks');
     else if (window.location.pathname !== '/my-tasks') window.history.pushState(null, '', '/my-tasks');
     setPage(route());
@@ -219,9 +222,14 @@ export function App() {
           <h2>Начните с первого проекта</h2><p>У каждого проекта будут свои документы и результаты анализа.</p><button className="button primary" onClick={() => setCreating(true)}>Создать проект<ArrowRight size={17} /></button>
         </div> : <div className="projects-grid">{projects.map((item) => <button className="project-card" key={item.id} onClick={() => navigate(item.id)}><span className="tile-icon"><FolderOpen size={22} /></span><span className="project-card-label"><strong>{item.title}</strong><small>{item.demo_package ? `Демо · ${dateLabel(item.created_at)}` : `Создан ${dateLabel(item.created_at)}`}</small></span><ArrowUpRight size={18} className="project-arrow" /></button>)}</div>}
       </div>}
-      {project && <Workspace key={project.id} project={project} sourceId={page.source} section={page.section} reviewId={page.review}
+      {project && <Workspace key={`${project.id}-${project.generation}`} project={project} sourceId={page.source} section={page.section} reviewId={page.review}
         openSource={(source, fragment) => navigate(project.id, 'sources', source, fragment)}
-        openSection={(section, item) => navigate(project.id, section, item)} />}
+        openSection={(section, item) => navigate(project.id, section, item)}
+        resetComplete={updated => {
+          setProjects((current) => current?.map((item) => item.id === updated.id ? updated : item) ?? null);
+          navigate(updated.id);
+          setResetProjectId(updated.id);
+        }} resetNotice={resetProjectId === project.id} />}
     </main>
     <Modal open={creating} onOpen={setCreating} title="Новый проект" description="Документы и результаты будут храниться в этом проекте.">
       {creating && <ProjectForm onCreated={(created) => { setProjects((current) => [created, ...(current ?? [])]); setCreating(false); navigate(created.id); }} />}
@@ -299,9 +307,38 @@ function UploadForm({ projectId, onUploaded }: { projectId: string; onUploaded: 
   </form>;
 }
 
-function Workspace({ project, sourceId, section, reviewId, openSource, openSection }: {
+function DemoResetPanel({ project, onReset }: { project: Project; onReset: (updated: Project) => void }) {
+  const [show, setShow] = useState(false);
+  const [pending, setPending] = useState(false);
+  const [problem, setProblem] = useState('');
+
+  async function restoreDemo() {
+    if (pending) return;
+    setPending(true);
+    setProblem('');
+    try { onReset(await resetDemo(project)); }
+    catch (error) { setProblem(formatError(error)); setPending(false); }
+  }
+
+  return <section className="panel demo-reset-panel" aria-labelledby="demo-reset-heading">
+    <div><h2 id="demo-reset-heading">Сброс демопроекта</h2><p>Заново загрузить начальный учебный комплект.</p></div>
+    <button className="button secondary" onClick={() => { setProblem(''); setShow(true); }}>Сбросить демо</button>
+    <Modal open={show} onOpen={(open) => { if (!pending) setShow(open); }} title="Сбросить демопроект?"
+      description={`В проекте «${project.title}» будут удалены загруженные файлы, результаты, команда и назначения. Начальные учебные материалы будут загружены заново.`}>
+      {problem && <Alert>{problem}</Alert>}
+      <div className="demo-reset-actions">
+        <button className="button secondary" disabled={pending} onClick={() => setShow(false)}>Отмена</button>
+        <button className="button danger" disabled={pending} onClick={() => void restoreDemo()}>
+          {pending ? 'Сбрасываем демо…' : 'Сбросить демопроект'}</button>
+      </div>
+    </Modal>
+  </section>;
+}
+
+function Workspace({ project, sourceId, section, reviewId, openSource, openSection, resetComplete, resetNotice }: {
   project: Project; sourceId?: string; section: WorkspaceSection; reviewId?: string;
   openSource: (id?: string, fragment?: string) => void; openSection: (section: WorkspaceSection, item?: string) => void;
+  resetComplete: (updated: Project) => void; resetNotice: boolean;
 }) {
   const [sources, setSources] = useState<Source[] | null>(null);
   const [problem, setProblem] = useState('');
@@ -366,6 +403,7 @@ function Workspace({ project, sourceId, section, reviewId, openSource, openSecti
       </div>
     </section>}
     {materialProblem && <Alert>{materialProblem}</Alert>}
+    {showingSources && resetNotice && <p className="decision-notice" role="status">Демопроект сброшен. Начальные материалы поставлены в очередь.</p>}
     {problem && <Alert>{problem} <button className="text-button" onClick={() => setRefresh((stamp) => stamp + 1)}>Повторить</button></Alert>}
     {section === 'decisions' && <Decisions key={refresh} projectId={project.id} onSource={openSource} />}
     {section === 'repeats' && sources && <Repeats projectId={project.id} sourceCount={sources.filter((item) => ['note', 'minutes', 'transcript'].includes(item.kind)).length} onSource={openSource} />}
@@ -374,6 +412,7 @@ function Workspace({ project, sourceId, section, reviewId, openSource, openSecti
     {section === 'tasks' && sources && <Tasks projectId={project.id} sources={sources} onSource={openSource} />}
     {section === 'claims' && sources && <Claims projectId={project.id} sources={sources} onSource={openSource} />}
     {section === 'settings' && <Team projectId={project.id} />}
+    {section === 'settings' && project.demo_package && <DemoResetPanel project={project} onReset={resetComplete} />}
     {section === 'runs' && <RunJournal projectId={project.id} />}
     {section !== 'decisions' && !problem && !sources && <div className="loading" role="status"><LoaderCircle className="spin" size={20} />Загружаем источники…</div>}
     {showingSources && sources && sources.length === 0 && !sourceId && <section className="first-upload"><div className="section-intro"><span className="tile-icon"><ScanText size={21} /></span><div><h2>Добавьте первый источник</h2><p>Например, текст встречи, протокол или рабочую заметку.</p></div></div><UploadForm projectId={project.id} onUploaded={uploaded} /></section>}
