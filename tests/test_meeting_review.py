@@ -1,15 +1,20 @@
+import asyncio
 from datetime import UTC, datetime
+import json
 from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
+from pydantic_ai.messages import ModelResponse, TextPart, UserPromptPart
+from pydantic_ai.models.function import FunctionModel
+from pydantic_ai.models.test import TestModel
 from sqlalchemy import select
 
-from backend import config
+from backend import config, worker
 from backend.api import app
-from backend.db import AnalysisJob, MinutesAction, SessionFactory
+from backend.db import AnalysisJob, MinutesAction, ResetAnalysisUsage, SessionFactory
 from backend.decisions import HistorySource, prepare_history
-from backend.minutes import MinutesCheckInput, MinutesDraft, ReviewDraft, ground_changes, ground_minutes
+from backend.minutes import MinutesCheckInput, MinutesDraft, ReviewDraft, build_minutes_agents, ground_changes, ground_minutes
 from backend.repeats import RepeatDrafts, ground_repeats
 from backend.worker import claim, publish
 
@@ -129,3 +134,98 @@ def test_minutes_batch_creates_one_review_per_selected_source_and_reuses_it(monk
             detail = guest.get(f"{path}/{review['id']}").json()
             assert detail["generation"]["status"] == "queued" and detail["check"]["status"] == "waiting"
         assert guest.get(f"/api/projects/{project}/documents/{note}").json()["kind"] == "note"
+
+
+def test_worker_recovers_invalid_minutes_and_runs_independent_check(monkeypatch):
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "isolated-test-key")
+    numbers = []
+
+    def respond(messages, _):
+        prompt = next(part.content for message in messages for part in message.parts if isinstance(part, UserPromptPart))
+        visible = json.loads(prompt)[0]["lines"]
+        numbers.append(tuple(line["line"] for line in visible))
+        line = 999 if len(visible) == 68 else visible[-1]["line"]
+        result = {"lines": [{"text": f"Проверили этап {line}.", "line_from": line, "line_to": line}]}
+        return ModelResponse(parts=[TextPart(json.dumps(result, ensure_ascii=False))])
+
+    class WorkerFinished(Exception):
+        pass
+
+    generator, checker = build_minutes_agents()
+    monkeypatch.setattr(worker, "build_minutes_agents", lambda: (generator, checker))
+    with TestClient(app) as owner:
+        owner.get("/api/projects").raise_for_status()
+        project = owner.post("/api/projects", json={"title": "Восстановление протокола"}).json()["id"]
+        content = "\n".join(f"Ирина: Проверили этап {index}." for index in range(1, 69))
+        transcript = upload(owner, project, "recovery.txt", "transcript", content)
+        path = f"/api/projects/{project}/minutes"
+        started = owner.post(path, json={"transcript_id": transcript}).json()
+        review = f"{path}/{started['id']}"
+        generation_id = UUID(started["generation"]["id"])
+        check_id = UUID(started["check"]["id"])
+        with SessionFactory.begin() as db:
+            db.get(AnalysisJob, generation_id).available_at = datetime(1999, 1, 1, tzinfo=UTC)
+            db.get(AnalysisJob, check_id).available_at = datetime(1999, 1, 2, tzinfo=UTC)
+        expected = iter([generation_id, generation_id, check_id])
+
+        def claim_test_job():
+            target = next(expected, None)
+            if target is None:
+                raise WorkerFinished
+            with SessionFactory.begin() as db:
+                job = db.get(AnalysisJob, target)
+                if target == generation_id and job.attempts:
+                    assert job.status == "queued" and job.failure == "minutes_invalid_citation"
+                    job.available_at = datetime(1999, 1, 1, tzinfo=UTC)
+                    assert owner.get(review).json()["check"]["status"] == "waiting"
+            claimed = claim()
+            assert claimed.id == target
+            return claimed
+
+        monkeypatch.setattr(worker, "claim", claim_test_job)
+        with generator.override(model=FunctionModel(respond)), checker.override(model=TestModel(custom_output_text='{"changes":[]}')):
+            with pytest.raises(WorkerFinished):
+                asyncio.run(worker.run_worker())
+        recovered = owner.get(review).json()
+        assert recovered["id"] == started["id"] and recovered["check"]["status"] == "complete"
+        assert recovered["draft"] and recovered["generation"]["status"] == "complete"
+        assert len(numbers[:2]) == 2 and all(len(window) == 68 for window in numbers[:2])
+        assert len(numbers[2:]) == 3 and all(len(window) < 68 for window in numbers[2:])
+        quotes = [line["evidence"] for line in recovered["generated"]["lines"]]
+        assert [ref["line_from"] for ref in quotes] == [27, 51, 68]
+        assert all(ref["quote"] == content.splitlines()[ref["line_from"] - 1] for ref in quotes)
+
+
+def test_manual_generation_retry_opens_same_review_and_fences_old_result():
+    with TestClient(app) as owner, TestClient(app) as outsider:
+        owner.get("/api/projects").raise_for_status()
+        project = owner.post("/api/projects", json={"title": "Повтор черновика"}).json()["id"]
+        transcript = upload(owner, project, "legacy.txt", "transcript", "Вера: Решили начать испытания в пятницу.")
+        path = f"/api/projects/{project}/minutes"
+        body = {"transcript_id": transcript}
+        started = owner.post(path, json=body).json()
+        review = f"{path}/{started['id']}"
+        old_id = UUID(started["generation"]["id"])
+        with SessionFactory.begin() as db:
+            previous = db.get(AnalysisJob, old_id)
+            previous.status, previous.failure, previous.attempts = "failed", "invalid_output", 1
+        assert owner.get(review).json()["generation"]["failure"] == "invalid_output"
+        outsider.get("/api/projects").raise_for_status()
+        assert outsider.post(f"{review}/retry-generation").status_code == 404
+
+        retried = owner.post(f"{review}/retry-generation")
+        assert retried.status_code == 202
+        view = retried.json()
+        assert view["id"] == started["id"] and view["check"]["id"] == started["check"]["id"]
+        assert view["generation"]["id"] != str(old_id) and view["generation"]["status"] == "queued"
+        assert owner.post(f"{review}/retry-generation").json() == view
+        with SessionFactory() as db:
+            assert db.get(AnalysisJob, old_id) is None and db.get(ResetAnalysisUsage, old_id) is not None
+        publish(worker.ClaimedJob(old_id, 1, None, step="minutes_generate"), failure="invalid_output")
+        assert owner.get(review).json() == view
+
+        with SessionFactory.begin() as db:
+            db.get(AnalysisJob, UUID(view["generation"]["id"])).status = "failed"
+        saved = owner.post(path, json=body).json()
+        assert saved["id"] == started["id"] and saved["generation"]["status"] == "queued"
+        assert len(owner.get(path).json()) == 1

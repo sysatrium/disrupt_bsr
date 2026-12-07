@@ -1,3 +1,4 @@
+import asyncio
 import json
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -5,7 +6,8 @@ from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, Field, StrictInt
-from pydantic_ai import Agent, ModelRetry, PromptedOutput, RunContext
+from pydantic_ai import Agent, ModelRetry, PromptedOutput, RunContext, UnexpectedModelBehavior
+from pydantic_ai.exceptions import ToolRetryError
 from pydantic_ai.models.openai import OpenAIChatModelSettings
 
 from .analysis import configured_model
@@ -16,6 +18,27 @@ from .schemas import DecisionEvidence, Status
 
 ChangeDecision = Literal["accepted", "rejected"]
 ChangeKind = Literal["decision", "assignee", "deadline", "condition", "action", "other"]
+_CITATION_RETRY = "Укажите line_from и line_to по напечатанным номерам. Диапазон должен содержать 1–4 видимые строки с текстом."
+_TEXT_RETRY = "Поле text должно содержать самодостаточную запись, состоящую не только из пробелов."
+_OUTPUT_FIELDS = {"lines", "text", "line_from", "line_to"}
+
+
+class MinutesOutputRejected(Exception):
+    def __init__(self, code: str, fields: tuple[str, ...] = ()):
+        super().__init__(code)
+        self.code = code
+        self.fields = fields
+
+    @classmethod
+    def from_model_error(cls, error: UnexpectedModelBehavior) -> "MinutesOutputRejected":
+        cause = error.__cause__
+        detail = cause.tool_retry.content if isinstance(cause, ToolRetryError) else None
+        if detail == _CITATION_RETRY:
+            return cls("minutes_invalid_citation", ("line_from", "line_to"))
+        if detail == _TEXT_RETRY:
+            return cls("minutes_invalid_text", ("text",))
+        fields = {part for item in detail for part in item.get("loc", ()) if part in _OUTPUT_FIELDS} if isinstance(detail, list) else set()
+        return cls("minutes_invalid_format", tuple(sorted(fields)))
 
 
 class MinutesCreate(BaseModel):
@@ -83,6 +106,7 @@ class MinutesChecked(BaseModel):
 class MinutesStep(BaseModel):
     id: UUID
     status: Status | Literal["waiting", "skipped"]
+    failure: str | None = None
 
 
 class MinutesActionView(BaseModel):
@@ -127,8 +151,14 @@ class MinutesCheckInput:
 def ground_minutes(output: MinutesDraft, inputs: HistoryInput) -> MinutesGenerated:
     items = []
     for line in output.lines:
-        _, evidence = evidence_at(inputs, 1, line.line_from, line.line_to)
-        items.append(MinutesLine(text=line.text.strip(), evidence=evidence))
+        text = line.text.strip()
+        if not text:
+            raise ValueError(_TEXT_RETRY)
+        try:
+            _, evidence = evidence_at(inputs, 1, line.line_from, line.line_to)
+        except ValueError as error:
+            raise ValueError(_CITATION_RETRY) from error
+        items.append(MinutesLine(text=text, evidence=evidence))
     return MinutesGenerated(lines=items)
 
 
@@ -170,6 +200,7 @@ def build_minutes_agents() -> tuple[Agent[HistoryInput, MinutesDraft], Agent[Min
             "существенные открытые предложения и поручения с исполнителем, сроком и оговорками. Сохраняй статус предложения. "
             "Не превращай пересказ или утверждение участника о внешнем решении в новую договорённость. Не включай реквизиты доступа. "
             "Каждая запись — одна самодостаточная строка на русском с диапазоном 1–4 видимых строк расшифровки. "
+            "Для line_from и line_to используй напечатанные номера исходных строк. У фрагментов нумерация может начинаться не с 1. "
             "Сохраняй условность сроков дословно по смыслу. До 16 строк. Если итогов нет, lines=[]. Верни JSON."
         ),
     )
@@ -207,10 +238,41 @@ def build_minutes_agents() -> tuple[Agent[HistoryInput, MinutesDraft], Agent[Min
     return generator, checker
 
 
-async def generate_minutes(agent: Agent[HistoryInput, MinutesDraft], transcript: HistorySource) -> MinutesGenerated:
-    inputs = prepare_history((transcript,))
-    result = await agent.run(serialize_history_inputs(inputs), deps=inputs)
+async def generate_minutes_part(agent: Agent[HistoryInput, MinutesDraft], inputs: HistoryInput) -> MinutesGenerated:
+    try:
+        result = await agent.run(serialize_history_inputs(inputs), deps=inputs)
+    except UnexpectedModelBehavior as error:
+        raise MinutesOutputRejected.from_model_error(error) from error
     return ground_minutes(result.output, inputs)
+
+
+def minutes_windows(transcript: HistorySource) -> list[HistoryInput]:
+    lines = list(enumerate(transcript.content.split("\n"), 1))
+    window = max((len(lines) + 5) // 6, min(24, (len(lines) + 1) // 2))
+    windows = []
+    for offset in range(0, len(lines), window):
+        core = lines[offset:offset + window]
+        if any(text.strip() for _, text in core):
+            visible = dict(lines[max(0, offset - 3):offset + window + 3])
+            windows.append(HistoryInput((transcript,), (visible,), True))
+    return windows
+
+
+async def generate_minutes(agent: Agent[HistoryInput, MinutesDraft], transcript: HistorySource, *, recover: bool = False) -> MinutesGenerated:
+    if not recover:
+        return await generate_minutes_part(agent, prepare_history((transcript,)))
+    parts = await asyncio.gather(*(generate_minutes_part(agent, inputs) for inputs in minutes_windows(transcript)),
+                                 return_exceptions=True)
+    lines = []
+    for part in parts:
+        if isinstance(part, BaseException):
+            raise part
+        lines.extend(part.lines)
+    ordered = sorted(lines, key=lambda item: (item.evidence.line_from, item.evidence.line_to))
+    distinct: dict[str, MinutesLine] = {}
+    for line in ordered:
+        distinct.setdefault(" ".join(line.text.casefold().split()), line)
+    return MinutesGenerated(lines=list(distinct.values()))
 
 
 async def check_minutes(agent: Agent[MinutesCheckInput, ReviewDraft], transcript: HistorySource, draft: list[str]) -> MinutesChecked:
