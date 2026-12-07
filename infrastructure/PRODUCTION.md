@@ -251,3 +251,12 @@ API и worker обновлены до `30fbcd1` для защиты карточ
 ### Демоверсия S10
 
 6 декабря 2026 года API обновлён до `4f8fa1b` из [PR №11](https://github.com/sysatrium/disrupt_bsr/pull/11). Digest `sha256:0e4e9f50534100b8037265322d57233089d3a7576bff1e847326e15a4df56bff`. Прежние `.env` и `compose.production.yaml` сохранены в `backups/before-s10-capacity.D1nL43AH`. Фактические лимиты в запущенном API равны 500 новым сеансам в час, 50 проектам на сеанс и 50 документам на проект. Часовые квоты анализа равны 0. Публичный HTTPS и состояние API подтверждены. Идентификаторы остальных контейнеров совпали до и после обновления.
+
+### Демоверсия S11
+
+7 декабря 2026 года в 10:44 мск опубликован `ee2d3b6` из [PR №12](https://github.com/sysatrium/disrupt_bsr/pull/12). Перед обновлением сохранены конфигурация и архив PostgreSQL в `backups/before-s11-recovery.8oc9GKcG`. API ответил `ok` на проверку готовности. Версия миграции `0011_minutes_delivery`, фактические лимиты S10 равны 500, 50 и 50, обе часовые квоты анализа равны 0. Обновились API, worker и web Meeting Intelligence Agent. Идентификаторы остальных контейнеров совпали.
+
+| Компонент | Digest |
+| --- | --- |
+| API и worker | `sha256:01bc1e0b8cec001e4cc9b9ce48b5e6d04ce6ac6c7207db6538dc97296cb68a94` |
+| Web | `sha256:818a89932c951b9637ea00e923d32a88000522f0e1afff3401fbfbdff3230c0e` |
