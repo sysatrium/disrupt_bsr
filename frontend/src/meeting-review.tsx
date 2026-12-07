@@ -1,7 +1,7 @@
 import { Check, ClipboardCheck, ListRestart, LoaderCircle, Upload, X } from 'lucide-react';
 import { useEffect, useId, useState } from 'react';
 import type { FormEvent } from 'react';
-import { getMinutes, getMinutesReviews, getRepeats, startMinutesBatch, startRepeats, voteMinutes } from './api';
+import { getMinutes, getMinutesReviews, getRepeats, retryMinutesGeneration, startMinutesBatch, startRepeats, voteMinutes } from './api';
 import type { Evidence, MinutesDecision, MinutesListItem, MinutesSummary, MinutesView, RepeatView, Source } from './api';
 import { EvidenceLink } from './decisions';
 import { MinutesDeliveryPanel } from './minutes-delivery';
@@ -12,6 +12,14 @@ const meetingDate = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'l
 const datesAndTimes = new Intl.DateTimeFormat('ru-RU', { dateStyle: 'short', timeStyle: 'short' });
 const STEP_STATUS = { queued: 'В очереди', running: 'В работе', complete: 'Готово', failed: 'Ошибка', waiting: 'Ждёт черновик', skipped: 'Черновик недоступен' };
 const CHANGE_KIND = { decision: 'Решение', assignee: 'Исполнитель', deadline: 'Срок', condition: 'Условие', action: 'Поручение', other: 'Формулировка' };
+const GENERATION_ERRORS: Record<string, string> = {
+  invalid_output: 'Ответ модели не прошёл проверку протокола.',
+  minutes_invalid_format: 'Ответ модели не соответствовал формату протокола.',
+  minutes_invalid_citation: 'Модель указала неверные строки для цитаты.',
+  minutes_invalid_text: 'Модель оставила пустую запись в протоколе.',
+  rate_limit: 'Сервис модели временно ограничил запросы.',
+  timeout: 'Модель не ответила вовремя.',
+};
 
 function errorText(error: unknown) {
   return error instanceof Error ? error.message : 'Произошла ошибка. Попробуйте ещё раз.';
@@ -166,6 +174,7 @@ export function Minutes({ projectId, sources, reviewId, creationVersion, openRev
   const [summaries, setSummaries] = useState<MinutesListItem[] | null>(null);
   const [view, setView] = useState<MinutesView | null>(null);
   const [voting, setVoting] = useState(false);
+  const [retrying, setRetrying] = useState(false);
   const [problem, setProblem] = useState('');
   const [refresh, setRefresh] = useState(0);
   const active = view?.id === reviewId ? view : null;
@@ -217,6 +226,17 @@ export function Minutes({ projectId, sources, reviewId, creationVersion, openRev
     } finally { setVoting(false); }
   }
 
+  async function retryGeneration() {
+    if (!active || retrying) return;
+    setRetrying(true);
+    setProblem('');
+    try {
+      setView(await retryMinutesGeneration(projectId, active.id));
+      setRefresh((stamp) => stamp + 1);
+    } catch (error) { setProblem(errorText(error)); }
+    finally { setRetrying(false); }
+  }
+
   return <section className="meeting-review" aria-labelledby="minutes-heading">
     <div className="review-heading"><div className="section-intro"><span className="tile-icon"><ClipboardCheck size={22} /></span><div><h2 id="minutes-heading">Протокол встречи</h2><p>Создайте черновик и сверьте его с расшифровкой.</p></div></div></div>
     {!!summaries?.length && <MinutesTable projectId={projectId} rows={summaries} sources={sources} reviewId={reviewId}
@@ -230,7 +250,12 @@ export function Minutes({ projectId, sources, reviewId, creationVersion, openRev
         <span>Независимая сверка · {STEP_STATUS[active.check.status]}</span>
       </div>
       {active.check.status === 'failed' && <div className="alert" role="alert">Сверка завершилась ошибкой. Откройте «Новый протокол» и выберите те же материалы.</div>}
-      {active.check.status === 'skipped' && <div className="alert" role="alert">Генерация завершилась ошибкой. Откройте «Новый протокол» и выберите ту же расшифровку.</div>}
+      {active.generation?.status === 'failed' && <div className="alert" role="alert">
+        <span>{GENERATION_ERRORS[active.generation.failure ?? ''] ?? 'Не удалось создать черновик протокола.'}</span>
+        <button type="button" className="text-button" disabled={retrying} onClick={() => void retryGeneration()}>Повторить генерацию</button>
+      </div>}
+      {active.generation?.failure?.startsWith('minutes_invalid_') && ['queued', 'running'].includes(active.generation.status) &&
+        <div className="decision-notice" role="status">Повторяем генерацию по фрагментам расшифровки.</div>}
       {active.check.status === 'complete' && active.draft?.some((line) => line.trim()) && <MinutesDeliveryPanel
         key={active.id} projectId={projectId} review={active} voting={voting} onApproval={(saved) => {
           setView(saved);
@@ -241,7 +266,7 @@ export function Minutes({ projectId, sources, reviewId, creationVersion, openRev
         <article className="panel review-draft"><h3>{active.finalized_at ? 'Согласованный протокол' : 'Черновик'} {active.version > 0 && <small>Версия {active.version}</small>}</h3>
           {active.draft ? active.draft.some((line) => line.trim()) ? <ol>{active.draft.map((line, index) => line.trim() && <li key={index} value={index + 1}>{line}
             {active.version === 1 && active.generated?.lines[index]?.evidence && <EvidenceLink projectId={projectId} evidence={active.generated.lines[index].evidence} onSource={onSource} />}
-          </li>)}</ol> : <p>В расшифровке нет записей для протокола.</p> : <p>Черновик появится после генерации.</p>}
+          </li>)}</ol> : <p>В расшифровке нет записей для протокола.</p> : active.generation?.status !== 'failed' && <p>Черновик появится после генерации.</p>}
         </article>
         <section className="review-changes" aria-label="Правки протокола"><h3>Предложенные правки</h3>
           {active.check.status === 'complete' && active.changes.length === 0 && <div className="panel decision-empty">Существенных расхождений не найдено.</div>}

@@ -586,6 +586,21 @@ def list_minutes(project_id: UUID, db: Database, guest: Guest):
     return list_review_summaries(db, project_id)
 
 
+def queue_minutes_generation_retry(db: Session, project: Project, review: MinutesReview, generation: AnalysisJob) -> None:
+    if generation.status != "failed":
+        return
+    if review.draft is not None:
+        raise HTTPException(409, "В этом разборе уже есть черновик.")
+    check_analysis_quota(db, project.owner_id, 1)
+    if generation.created_at > datetime.now(UTC) - timedelta(hours=1):
+        db.add(ResetAnalysisUsage(id=generation.id, owner_id=project.owner_id, created_at=generation.created_at))
+    # A new job ID prevents a late worker from publishing over the new attempt.
+    db.delete(generation)
+    db.flush()
+    db.add(AnalysisJob(project_id=project.id, review_id=review.id, step="minutes_generate"))
+    db.flush()
+
+
 def prepare_minutes(db: Session, project: Project, body: MinutesCreate) -> MinutesReview:
     transcript_kinds = ("transcript", "note", "document") if body.use_source_as_transcript else ("transcript",)
     transcript = draft_input(db, project.id, body.transcript_id, *transcript_kinds)
@@ -596,8 +611,14 @@ def prepare_minutes(db: Session, project: Project, body: MinutesCreate) -> Minut
         MinutesReview.project_id == project.id, MinutesReview.transcript_id == transcript.id,
         MinutesReview.draft_document_id == body.draft_document_id,
     ).order_by(MinutesReview.created_at.desc()).limit(1))
-    if previous and all(job.status != "failed" for job in review_jobs(db, previous.id).values()):
-        return previous
+    if previous:
+        jobs = review_jobs(db, previous.id)
+        generator = jobs.get("minutes_generate")
+        if generator and generator.status == "failed" and previous.draft is None:
+            queue_minutes_generation_retry(db, project, previous, generator)
+            return previous
+        if all(job.status != "failed" for job in jobs.values()):
+            return previous
     check_analysis_quota(db, project.owner_id, 1 if draft else 2)
     review = MinutesReview(
         project_id=project.id, transcript_id=transcript.id, draft_document_id=body.draft_document_id,
@@ -636,6 +657,19 @@ def start_minutes_batch(project_id: UUID, body: MinutesBatch, db: Database, gues
 def get_minutes(project_id: UUID, review_id: UUID, db: Database, guest: Guest):
     owned_project(db, guest, project_id)
     return review_view(db, find_review(db, project_id, review_id))
+
+
+@app.post("/api/projects/{project_id}/minutes/{review_id}/retry-generation", response_model=MinutesView, status_code=202)
+def retry_minutes_generation(project_id: UUID, review_id: UUID, db: Database, guest: Guest):
+    project = owned_project(db, guest, project_id)
+    db.execute(select(func.pg_advisory_xact_lock(3701692)))
+    review = find_review(db, project_id, review_id, lock=True)
+    generation = review_jobs(db, review.id).get("minutes_generate")
+    if generation is None:
+        raise HTTPException(409, "Разбор запущен с загруженным черновиком.")
+    queue_minutes_generation_retry(db, project, review, generation)
+    db.commit()
+    return review_view(db, review)
 
 
 @app.post("/api/projects/{project_id}/minutes/{review_id}/changes/{index}", response_model=MinutesView)

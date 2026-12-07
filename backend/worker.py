@@ -14,7 +14,7 @@ from .analysis import analyze, build_agent, recover_analysis
 from .claim_checks import BoardClaimsResult, ClaimsResult, analyze_claim_board, analyze_claims, build_claim_board_agent, build_claims_agent
 from .db import AnalysisJob, Document, GuestSession, MinutesReview, ResetAnalysisUsage, SessionFactory
 from .decisions import HistorySource, analyze_history, build_decision_agent
-from .minutes import MinutesChecked, MinutesGenerated, build_minutes_agents, check_minutes, generate_minutes
+from .minutes import MinutesChecked, MinutesGenerated, MinutesOutputRejected, build_minutes_agents, check_minutes, generate_minutes
 from .project_boards import ScheduledTasksResult, queue_scheduled_tasks, scheduled_tasks, store_claims, store_questions, store_tasks, task_rows
 from .questions import QuestionsResult, analyze_questions, build_questions_agent
 from .repeats import RepeatResult, analyze_repeats, build_repeat_agent
@@ -177,7 +177,7 @@ async def run_worker():
                 elif claimed.step == "task_schedule" and claimed.scheduled is not None:
                     result = claimed.scheduled
                 elif claimed.step == "minutes_generate" and len(claimed.sources) == 1:
-                    result = await generate_minutes(generator, claimed.sources[0])
+                    result = await generate_minutes(generator, claimed.sources[0], recover=claimed.attempt > 1)
                 elif claimed.step == "minutes_check" and len(claimed.sources) == 1 and claimed.draft is not None:
                     result = await check_minutes(checker, claimed.sources[0], claimed.draft)
                 else:
@@ -189,6 +189,9 @@ async def run_worker():
             publish(claimed, failure=code, retry=transient)
         except (TimeoutError, ConnectionError):
             publish(claimed, failure="timeout", retry=True)
+        except MinutesOutputRejected as error:
+            log.info("run=%s step=%s output_error=%s fields=%s", claimed.id, claimed.step, error.code, ",".join(error.fields))
+            publish(claimed, failure=error.code, retry=claimed.attempt == 1)
         except UnexpectedModelBehavior as error:
             log.info("run=%s step=%s output_error=%s", claimed.id, claimed.step, type(error.__cause__).__name__)
             publish(claimed, failure="invalid_output", retry=claimed.step in {"source", "claim_board", "tasks", "history", "questions"})

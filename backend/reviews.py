@@ -67,8 +67,8 @@ def review_view(db: Session, review: MinutesReview) -> MinutesView:
         check_status = "skipped" if generate and generate.status == "failed" else "waiting"
     return MinutesView(
         **review_summary(review).model_dump(), version=review.version, draft=review.draft, finalized_at=review.finalized_at,
-        generation=MinutesStep(id=generate.id, status=generate.status) if generate else None,
-        check=MinutesStep(id=check.id, status=check_status), generated=generate.result if generate else None,
+        generation=MinutesStep(id=generate.id, status=generate.status, failure=generate.failure) if generate else None,
+        check=MinutesStep(id=check.id, status=check_status, failure=check.failure), generated=generate.result if generate else None,
         changes=check.result["changes"] if check.result else [],
         actions=[MinutesActionView(change_index=item.change_index, decision=item.decision,
                                    version=item.version, created_at=item.created_at) for item in actions],

@@ -230,7 +230,7 @@ export type MinutesDecision = 'accepted' | 'rejected';
 export interface MinutesView extends MinutesSummary {
   version: number;
   draft: string[] | null;
-  generation: { id: string; status: Status } | null;
+  generation: { id: string; status: Status; failure: string | null } | null;
   check: { id: string; status: Status | 'waiting' | 'skipped' };
   generated: { lines: { text: string; evidence: Evidence }[] } | null;
   changes: {
@@ -399,6 +399,10 @@ export function getMinutesReviews(projectId: string, signal?: AbortSignal) {
 
 export function getMinutes(projectId: string, reviewId: string, signal?: AbortSignal) {
   return request<MinutesView>(`/projects/${projectId}/minutes/${reviewId}`, { signal });
+}
+
+export function retryMinutesGeneration(projectId: string, reviewId: string) {
+  return request<MinutesView>(`/projects/${projectId}/minutes/${reviewId}/retry-generation`, { method: 'POST' });
 }
 
 export function startMinutesBatch(projectId: string, items: {
